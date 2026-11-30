@@ -43,7 +43,11 @@ jobs:
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          # One key type only: a bare ssh-keyscan opens a connection per key
+          # type (5+ on current runners), and with the deploy ssh that trips
+          # the box's `ufw limit OpenSSH` rule (6 conns / 30s) -> "Connection
+          # refused".
+          ssh-keyscan -t ed25519 -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
 
       - name: Deploy on the box
         env:
