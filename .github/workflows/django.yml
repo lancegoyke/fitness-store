@@ -64,21 +64,21 @@ jobs:
       TURNSTILE_ENDPOINT: https://test-turnstile-endpoint.com
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         id: setup_python
         with:
           python-version-file: "pyproject.toml"
 
       - name: Install UV
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           version: "0.7.20"
 
       - name: Cache UV dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           key: venv-${{ runner.os }}-${{ steps.setup_python.outputs.python-version}}-${{ hashFiles('uv.lock') }}
           path: .venv
@@ -151,21 +151,21 @@ jobs:
       TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         id: setup_python
         with:
           python-version-file: "pyproject.toml"
 
       - name: Install UV
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@v7
         with:
           version: "0.7.20"
 
       - name: Cache UV dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           key: venv-${{ runner.os }}-${{ steps.setup_python.outputs.python-version}}-${{ hashFiles('uv.lock') }}
           path: .venv
