@@ -1,0 +1,28 @@
+# Dependabot version updates: weekly grouped PRs, one per ecosystem.
+# Security alerts don't need this file; it only adds the scheduled bump PRs.
+# Merging a bump to main deploys (Django CI -> Deploy), so review like any PR.
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      python:
+        patterns: ["*"]
+
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      npm:
+        patterns: ["*"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        patterns: ["*"]
