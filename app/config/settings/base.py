@@ -438,6 +438,8 @@ MESO_MCP_PUBLIC_URL = (
 ).rstrip("/")
 # Anonymous Dynamic Client Registration budget, per client IP per rolling hour.
 MESO_MCP_DCR_PER_IP_PER_HOUR = int(os.environ.get("MESO_MCP_DCR_PER_IP_PER_HOUR", "30"))
+# MCP tools/call budget per user per minute (fixed window, cache-counted).
+MESO_MCP_CALLS_PER_MINUTE = int(os.environ.get("MESO_MCP_CALLS_PER_MINUTE", "60"))
 # Swappable-model settings the library reads with getattr defaults; defined so
 # Django can resolve `oauth2_provider.Application` as a swappable FK target
 # (meso.ConnectorAuthorisation).

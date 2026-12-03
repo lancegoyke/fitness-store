@@ -146,9 +146,9 @@ def program():
     ]
 
 
-def create(token, title="Strength II", **extra):
+def create(token, title="Strength II", *, client=None, **extra):
     args = {"title": title, "blocks": program(), **extra}
-    return call("create_template", args, token=token)
+    return call("create_template", args, token=token, client=client)
 
 
 # -- a mini JSON Schema validator (no jsonschema dependency in the project) --
@@ -262,8 +262,8 @@ def test_no_redirect_on_either_path_and_csrf_exempt(token, path):
 
 
 def test_resource_url_matches_the_route(on):
-    assert reverse("meso_connector:mcp") == "/meso/mcp"
-    assert reverse("meso_connector:mcp_slash") == "/meso/mcp/"
+    assert reverse("meso_mcp") == "/meso/mcp"
+    assert reverse("meso_mcp_slash") == "/meso/mcp/"
 
 
 # ---------------------------------------------------------------------------
