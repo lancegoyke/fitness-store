@@ -711,6 +711,22 @@ wheels = [
 ]
 
 [[package]]
+name = "django-oauth-toolkit"
+version = "3.4.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "django" },
+    { name = "jwcrypto" },
+    { name = "oauthlib" },
+    { name = "requests" },
+    { name = "urllib3" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ea/80/4e142c6261380da27f10f58cf1ffd7d4d7fe3f21e6962315a9f883b15877/django_oauth_toolkit-3.4.2.tar.gz", hash = "sha256:045682946a954d95ac16f6bf9db8830cb4310d0dc70b808493aa7c9e2f496a37", size = 262289, upload-time = "2026-12-03T14:50:32.48Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9b/da/86671d0833781039dc66e709fb57d15a91f4411da977bb4e7b5826fd61d1/django_oauth_toolkit-3.4.2-py3-none-any.whl", hash = "sha256:d0106f46e3c49b25a06048483eb1690665b1b728f0909181693af3fbfdb6e83f", size = 166573, upload-time = "2026-12-03T14:50:31.379Z" },
+]
+
+[[package]]
 name = "django-picklefield"
 version = "3.4.0"
 source = { registry = "https://pypi.org/simple" }
@@ -850,6 +866,7 @@ dependencies = [
     { name = "django-filter" },
     { name = "django-lifecycle" },
     { name = "django-markdownx" },
+    { name = "django-oauth-toolkit" },
     { name = "django-q2" },
     { name = "django-ses", extra = ["events"] },
     { name = "django-storages", extra = ["s3"] },
@@ -900,6 +917,7 @@ requires-dist = [
     { name = "django-filter", specifier = ">=25.1" },
     { name = "django-lifecycle" },
     { name = "django-markdownx" },
+    { name = "django-oauth-toolkit", specifier = ">=3.4.2,<3.5" },
     { name = "django-q2", specifier = ">=1.10.0" },
     { name = "django-ses", extras = ["events"], specifier = ">=4.7.2" },
     { name = "django-storages", extras = ["s3"] },
@@ -1357,6 +1375,19 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d3/59/322338183ecda247fb5d1763a6cbe46eff7222eaeebafd9fa65d4bf5cb11/jmespath-1.1.0.tar.gz", hash = "sha256:472c87d80f36026ae83c6ddd0f1d05d4e510134ed462851fd5f754c8c3cbb88d", size = 27377, upload-time = "2026-01-22T16:35:26.279Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/14/2f/967ba146e6d58cf6a652da73885f52fc68001525b4197effc174321d70b4/jmespath-1.1.0-py3-none-any.whl", hash = "sha256:a5663118de4908c91729bea0acadca56526eb2698e83de10cd116ae0f4e97c64", size = 20419, upload-time = "2026-01-22T16:35:24.919Z" },
+]
+
+[[package]]
+name = "jwcrypto"
+version = "1.6.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/fd/fa/92e27bc1b178bd367c304ea0eb3be4228e1c2f2651ded39ae5d7a2d07957/jwcrypto-1.6.3.tar.gz", hash = "sha256:a1e7c6bfffc40c57e2994271834eed1ba87184b1c211a1c817a28ecc88b0f569", size = 121372, upload-time = "2026-12-02T14:29:57.143Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/da/45/01e38f13323111fd99b52a21b995ea55bfbf14740111ec2ea22ea44cb915/jwcrypto-1.6.3-py3-none-any.whl", hash = "sha256:36c4e1a187a034b7f14172c88970d8c6e0cdbc411eef1adcd6bf289ec2ae7598", size = 126122, upload-time = "2026-12-02T14:29:56.049Z" },
 ]
 
 [[package]]

@@ -392,6 +392,21 @@ def test_dcr_refuses_confidential_clients_and_other_grants(on):
     assert register(grant_types=["authorization_code", "password"]).status_code == 400
 
 
+def test_dcr_management_put_cannot_swap_in_a_forbidden_redirect(on):
+    app = new_app()
+    url = u("dcr-register-management", kwargs={"client_id": app["client_id"]})
+    headers = {"HTTP_AUTHORIZATION": f"Bearer {app['registration_access_token']}"}
+    body = {"client_name": "Claude", "redirect_uris": ["https://evil.example/cb"]}
+    bad = Client().put(
+        url, json.dumps(body), content_type="application/json", **headers
+    )
+    assert bad.status_code == 400
+    assert bad.json()["error"] == "invalid_redirect_uri"
+    body["redirect_uris"] = ["http://127.0.0.1:9999/cb"]
+    ok = Client().put(url, json.dumps(body), content_type="application/json", **headers)
+    assert ok.status_code == 200, ok.content
+
+
 def test_dcr_defaults_to_a_public_client(on):
     body = {"client_name": "X", "redirect_uris": [CLAUDE_CALLBACK]}
     resp = Client().post(
@@ -429,6 +444,13 @@ def test_plain_pkce_is_refused(on, coach):
     app = new_app()
     params = authz_params(app, "plainchallenge" * 4, code_challenge_method="plain")
     assert_no_code(approve_raw(coach, params))
+    # refused when the consent screen would open, not after the click
+    browser = Client()
+    browser.force_login(coach)
+    first = browser.get(u("authorize"), params)
+    assert first.status_code == 302
+    assert "error=invalid_request" in first["Location"]
+    assert "S256" in unquote(first["Location"])
 
 
 def test_missing_pkce_is_refused(on, coach):
@@ -647,6 +669,7 @@ def test_protected_resource_metadata(on):
 
 
 def test_metadata_urls_come_from_the_base_url_setting_not_the_request(on):
+    on.ALLOWED_HOSTS = ["*"]  # the request really does arrive on another host
     on.MESO_MCP_PUBLIC_URL = "https://tunnel.example.org"
     on.OAUTH2_PROVIDER = {
         **on.OAUTH2_PROVIDER,
