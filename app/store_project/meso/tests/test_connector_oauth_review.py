@@ -311,7 +311,7 @@ def test_r5_a_client_authorised_after_selection_is_not_deleted(on, coach):
     assert Application.objects.filter(client_id=stale["client_id"]).exists()
 
 
-def test_r5_revoke_then_prune_removes_a_client_nobody_else_authorised(on, coach):
+def test_r5_revoked_client_survives_prune_because_its_row_remains(on, coach):
     from oauth2_provider.models import get_application_model
 
     from store_project.meso.connector.oauth.housekeeping import prune
@@ -322,11 +322,10 @@ def test_r5_revoke_then_prune_removes_a_client_nobody_else_authorised(on, coach)
     browser = Client()
     browser.force_login(coach)
     assert browser.post(revoke_url(app["client_id"])).status_code == 302
-    assert not ConnectorAuthorisation.objects.exists()
+    row = ConnectorAuthorisation.objects.get()
+    assert row.revoked_at is not None
     prune()
-    assert (
-        not get_application_model().objects.filter(client_id=app["client_id"]).exists()
-    )
+    assert get_application_model().objects.filter(client_id=app["client_id"]).exists()
 
 
 def test_r5_revoke_keeps_the_other_users_authorisation_and_client(on, coach):
@@ -343,8 +342,8 @@ def test_r5_revoke_keeps_the_other_users_authorisation_and_client(on, coach):
     browser = Client()
     browser.force_login(coach)
     browser.post(revoke_url(shared["client_id"]))
-    remaining = ConnectorAuthorisation.objects.values_list("user", flat=True)
-    assert list(remaining) == [other.pk]
+    live = ConnectorAuthorisation.objects.filter(revoked_at__isnull=True)
+    assert list(live.values_list("user", flat=True)) == [other.pk]
     prune()
     assert (
         get_application_model().objects.filter(client_id=shared["client_id"]).exists()
@@ -354,9 +353,7 @@ def test_r5_revoke_keeps_the_other_users_authorisation_and_client(on, coach):
 # --- 6. revoke versus a concurrent code exchange -------------------------------------
 
 
-def test_r6_revoke_deletes_grants_then_refresh_then_access_then_authorisation(
-    on, coach
-):
+def test_r6_revoke_deletes_grants_then_refresh_then_access(on, coach):
     from django.db import connection
     from django.test.utils import CaptureQueriesContext
 
@@ -376,7 +373,6 @@ def test_r6_revoke_deletes_grants_then_refresh_then_access_then_authorisation(
         first("oauth2_provider_grant"),
         first("oauth2_provider_refreshtoken"),
         first("oauth2_provider_accesstoken"),
-        first("meso_connectorauthorisation"),
     ]
     assert order == sorted(order), order
 
@@ -459,10 +455,13 @@ def test_r8_rate_limiter_survives_the_counter_expiring_between_add_and_incr(on):
     from store_project.meso.connector.oauth import registration
 
     real_add = cache.add
+    calls = []
 
     def add_then_expire(key, *a, **k):
         result = real_add(key, *a, **k)
-        cache.delete(key)  # the TTL lapsed in the gap
+        if not calls:  # only the first add: the TTL lapsed in the gap
+            cache.delete(key)
+        calls.append(key)
         return result
 
     request = RequestFactory().post("/x", REMOTE_ADDR="198.51.100.7")
@@ -484,3 +483,358 @@ def test_r8_registration_body_checks_never_500(on):
         assert post(body).status_code == 400, body
     big = json.dumps({"client_name": "x" * 20000, "redirect_uris": [CLAUDE_CALLBACK]})
     assert post(big).status_code == 413
+
+
+# ===========================================================================
+# Review round 2
+# ===========================================================================
+
+
+def authorisation(coach_user=None):
+    from store_project.meso.models import ConnectorAuthorisation
+
+    return ConnectorAuthorisation.objects.get()
+
+
+def revoke_via_page(user, app):
+    browser = Client()
+    browser.force_login(user)
+    resp = browser.post(revoke_url(app["client_id"]))
+    assert resp.status_code == 302
+    return resp
+
+
+def reinsert_access_token(user, app, raw, created=None):
+    """Simulate a token written by a lost race: the same token, back in the DB."""
+    from oauth2_provider.models import AccessToken
+    from oauth2_provider.models import get_application_model
+    from oauth2_provider.models import set_token_value
+
+    tok = AccessToken(
+        user=user,
+        application=get_application_model().objects.get(client_id=app["client_id"]),
+        scope="meso:templates",
+        resource=[RESOURCE_URL],
+        expires=timezone.now() + timedelta(hours=1),
+    )
+    set_token_value(tok, raw)
+    tok.save()
+    if created is not None:
+        type(tok).objects.filter(pk=tok.pk).update(created=created)
+    return tok
+
+
+RESOURCE_URL = "https://meso.example.test/meso/mcp"
+
+
+def test_a_model_has_the_validity_window_fields():
+    from store_project.meso.models import ConnectorAuthorisation
+
+    names = {f.name for f in ConnectorAuthorisation._meta.get_fields()}
+    assert {
+        "valid_from",
+        "revoked_at",
+        "first_authorised_at",
+        "last_authorised_at",
+    } <= names
+
+
+def test_a_revoke_keeps_the_row_and_marks_it_revoked(on, coach):
+    from store_project.meso.models import ConnectorAuthorisation
+
+    app, _ = mint(coach)
+    revoke_via_page(coach, app)
+    row = ConnectorAuthorisation.objects.get()
+    assert row.revoked_at is not None
+    browser = Client()
+    browser.force_login(coach)
+    assert "Claude" not in browser.get(apps_url()).content.decode()
+    # revoking an already revoked connection is "not connected"
+    assert browser.post(revoke_url(app["client_id"])).status_code == 404
+
+
+def test_a_a_token_that_survives_a_lost_race_never_authenticates(on, coach):
+    app, tokens = mint(coach)
+    revoke_via_page(coach, app)
+    assert auth(tokens["access_token"]) is None
+    # the race: the exchange committed a token after the revoke finished
+    reinsert_access_token(coach, app, tokens["access_token"])
+    assert auth(tokens["access_token"]) is None
+
+
+def test_a_authenticate_requires_the_live_authorisation_row(on, coach):
+    from store_project.meso.models import ConnectorAuthorisation
+
+    _, tokens = mint(coach)
+    assert auth(tokens["access_token"]) == coach
+    ConnectorAuthorisation.objects.all().delete()
+    assert auth(tokens["access_token"]) is None
+
+
+def test_a_reapproval_opens_a_new_window_and_stragglers_stay_dead(on, coach):
+    from store_project.meso.models import ConnectorAuthorisation
+
+    app, first = mint(coach)
+    old_valid_from = authorisation().valid_from
+    revoke_via_page(coach, app)
+    straggler = "straggler-" + "x" * 30
+    reinsert_access_token(
+        coach, app, straggler, created=old_valid_from + timedelta(seconds=1)
+    )
+    _, fresh = mint(coach, app=app)
+    row = ConnectorAuthorisation.objects.get()
+    assert row.revoked_at is None
+    assert row.valid_from > old_valid_from
+    assert (
+        row.first_authorised_at
+        == ConnectorAuthorisation.objects.get().first_authorised_at
+    )
+    assert auth(straggler) is None
+    assert auth(first["access_token"]) is None
+    assert auth(fresh["access_token"]) == coach
+
+
+def test_a_refresh_after_a_revoke_that_landed_mid_flight_is_refused(on, coach):
+    from oauth2_provider.models import get_access_token_model
+    from oauth2_provider.oauth2_validators import OAuth2Validator
+
+    from store_project.meso.models import ConnectorAuthorisation
+
+    app, tokens = mint(coach)
+    before = get_access_token_model().objects.count()
+    real = OAuth2Validator.validate_refresh_token
+
+    def validate_then_revoke(self, *a, **k):
+        ok = real(self, *a, **k)
+        ConnectorAuthorisation.objects.update(revoked_at=timezone.now())
+        return ok
+
+    with mock.patch.object(
+        OAuth2Validator, "validate_refresh_token", validate_then_revoke
+    ):
+        resp = Client().post(
+            u("token"),
+            {
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+                "client_id": app["client_id"],
+            },
+        )
+    assert resp.status_code == 400
+    assert json.loads(resp.content)["error"] == "invalid_grant"
+    assert get_access_token_model().objects.count() == before
+
+
+def test_a_refresh_token_revoked_by_rfc7009_mid_flight_is_refused(on, coach):
+    from oauth2_provider.models import get_access_token_model
+    from oauth2_provider.oauth2_validators import OAuth2Validator
+
+    app, tokens = mint(coach)
+    real = OAuth2Validator.validate_refresh_token
+
+    def validate_then_rfc7009(self, *a, **k):
+        ok = real(self, *a, **k)
+        Client().post(
+            u("revoke-token"),
+            {
+                "token": tokens["refresh_token"],
+                "token_type_hint": "refresh_token",
+                "client_id": app["client_id"],
+            },
+        )
+        return ok
+
+    with mock.patch.object(
+        OAuth2Validator, "validate_refresh_token", validate_then_rfc7009
+    ):
+        resp = Client().post(
+            u("token"),
+            {
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+                "client_id": app["client_id"],
+            },
+        )
+    assert resp.status_code == 400
+    assert json.loads(resp.content)["error"] == "invalid_grant"
+    assert not get_access_token_model().objects.filter(user=coach).exists()
+
+
+def test_a_refresh_token_from_before_reapproval_is_refused(on, coach):
+    app, old = mint(coach)
+    revoke_via_page(coach, app)
+    mint(coach, app=app)
+    resp = Client().post(
+        u("token"),
+        {
+            "grant_type": "refresh_token",
+            "refresh_token": old["refresh_token"],
+            "client_id": app["client_id"],
+        },
+    )
+    assert resp.status_code == 400
+
+
+def test_a_code_exchange_after_revoke_is_refused(on, coach):
+    from oauth2_provider.models import get_access_token_model
+
+    from store_project.meso.models import ConnectorAuthorisation
+
+    app = new_app()
+    verifier, challenge = pkce_pair()
+    code = code_from(approve(coach, authz_params(app, challenge)))
+    ConnectorAuthorisation.objects.update(revoked_at=timezone.now())
+    resp = exchange(app, code, verifier)
+    assert resp.status_code == 400
+    assert not get_access_token_model().objects.filter(user=coach).exists()
+
+
+def test_a_revoked_client_survives_92_daily_prunes_and_can_be_reauthorised(on, coach):
+    from oauth2_provider.models import get_access_token_model
+    from oauth2_provider.models import get_application_model
+    from oauth2_provider.models import get_refresh_token_model
+
+    from store_project.meso.connector.oauth.housekeeping import prune
+
+    app, _ = mint(coach)
+    get_application_model().objects.update(created=timezone.now() - timedelta(days=100))
+    revoke_via_page(coach, app)
+    get_refresh_token_model().objects.all().delete()
+    get_access_token_model().objects.all().delete()
+    for _day in range(92):
+        prune()
+    assert get_application_model().objects.filter(client_id=app["client_id"]).exists()
+    _, again = mint(coach, app=app)
+    assert auth(again["access_token"]) == coach
+
+
+# --- B. authorize is GET and POST only ----------------------------------------
+
+
+def test_b_head_and_options_with_approval_prompt_auto_issue_nothing(on, coach):
+    from oauth2_provider.models import get_grant_model
+
+    app, _ = mint(coach)
+    _, challenge = pkce_pair()
+    params = authz_params(app, challenge, approval_prompt="auto")
+    browser = Client()
+    browser.force_login(coach)
+    for method in ("head", "options", "put", "delete"):
+        resp = getattr(browser, method)(u("authorize"), params)
+        assert resp.status_code == 405, method
+        assert "code=" not in resp.get("Location", "")
+    assert not get_grant_model().objects.exists()
+
+
+# --- C. approve racing prune ------------------------------------------------------
+
+
+def test_c_application_deleted_between_consent_and_approve_is_a_plain_error(on, coach):
+    from oauth2_provider.models import get_application_model
+    from oauth2_provider.models import get_grant_model
+
+    from store_project.meso.models import ConnectorAuthorisation
+
+    app = new_app()
+    _, challenge = pkce_pair()
+    params = authz_params(app, challenge)
+    browser = Client(raise_request_exception=False)
+    browser.force_login(coach)
+    assert browser.get(u("authorize"), params).status_code == 200
+    get_application_model().objects.filter(client_id=app["client_id"]).delete()
+    resp = browser.post(u("authorize"), {**params, "allow": "Authorize"})
+    assert resp.status_code == 400
+    assert not get_grant_model().objects.exists()
+    assert not ConnectorAuthorisation.objects.exists()
+
+
+# --- D. rate-limit recovery ----------------------------------------------------------
+
+
+def test_d_double_expiry_fails_closed(on):
+    from store_project.meso.connector.oauth import registration
+
+    real_add = cache.add
+
+    def add_then_expire(key, *a, **k):
+        result = real_add(key, *a, **k)
+        cache.delete(key)
+        return result
+
+    request = RequestFactory().post("/x", REMOTE_ADDR="198.51.100.8")
+    with mock.patch.object(cache, "add", side_effect=add_then_expire):
+        assert registration.registration_rate_limited(request) is True
+
+
+def test_d_recovery_never_overwrites_with_set(on):
+    from store_project.meso.connector.oauth import registration
+
+    request = RequestFactory().post("/x", REMOTE_ADDR="198.51.100.9")
+    with mock.patch.object(cache, "set") as set_:
+        registration.registration_rate_limited(request)
+    set_.assert_not_called()
+
+
+# --- E. no slash redirect for disabled routes ------------------------------------------
+
+
+def test_e_flag_off_slashless_paths_are_404_not_a_redirect(settings, coach):
+    settings.MESO_MCP_ENABLED = False
+    strict = Client(enforce_csrf_checks=True)
+    strict.force_login(coach)
+    paths = [
+        "/meso/oauth/authorize",
+        "/meso/oauth/token",
+        "/meso/oauth/revoke_token",
+        "/meso/oauth/register",
+        "/meso/oauth/register/abc",
+        "/meso/settings/connected-apps",
+        "/meso/settings/connected-apps/abc/revoke",
+    ]
+    for path in paths:
+        for method in ("get", "post"):
+            resp = getattr(strict, method)(path)
+            assert resp.status_code == 404, (method, path, resp.status_code)
+
+
+# --- F. the scheduled prune is inert while the flag is off ---------------------------------
+
+
+def stale_client():
+    from oauth2_provider.models import get_application_model
+
+    app = new_app()
+    get_application_model().objects.filter(client_id=app["client_id"]).update(
+        created=timezone.now() - timedelta(hours=48)
+    )
+    return app
+
+
+def test_f_prune_does_nothing_while_the_flag_is_off(settings):
+    from django.core.management import call_command
+    from oauth2_provider.models import get_application_model
+
+    from store_project.meso import tasks
+
+    settings.MESO_MCP_ENABLED = True
+    app = stale_client()
+    settings.MESO_MCP_ENABLED = False
+    call_command("meso_prune_oauth")
+    tasks.prune_oauth()
+    assert get_application_model().objects.filter(client_id=app["client_id"]).exists()
+    call_command("meso_prune_oauth", "--force")
+    assert (
+        not get_application_model().objects.filter(client_id=app["client_id"]).exists()
+    )
+
+
+def test_f_prune_runs_through_the_task_when_the_flag_is_on(on):
+    from oauth2_provider.models import get_application_model
+
+    from store_project.meso import tasks
+
+    app = stale_client()
+    tasks.prune_oauth()
+    assert (
+        not get_application_model().objects.filter(client_id=app["client_id"]).exists()
+    )

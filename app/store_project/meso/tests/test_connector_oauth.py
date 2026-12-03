@@ -197,6 +197,9 @@ def db_token(user, *, resource=(RESOURCE,), scope=SCOPE, expires=None, app=None)
         authorization_grant_type="authorization-code",
         redirect_uris=CLAUDE_CALLBACK,
     )
+    from store_project.meso.models import ConnectorAuthorisation
+
+    ConnectorAuthorisation.objects.get_or_create(application=app, user=user)
     raw = secrets.token_urlsafe(32)
     tok = AccessToken(
         user=user,
