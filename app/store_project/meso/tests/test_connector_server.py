@@ -1431,3 +1431,99 @@ def test_the_log_line_is_emitted_at_info_through_the_configured_handler(
     assert "tools/call" in out
     assert "INFO" in out
     assert "ZEBRA" not in out and "Logged2" not in out
+
+
+# ---------------------------------------------------------------------------
+# review round 2: a combined budget for a batch, description wording
+
+
+def read_item(tid, n):
+    return msg(
+        "tools/call", n, {"name": "get_template", "arguments": {"template_id": tid}}
+    )
+
+
+def test_a_batch_shares_one_result_budget(token, coach):
+    made = tools.create_template(coach, title="Sixty", blocks=wide_blocks(5, 6))
+    single = text_of(
+        call("get_template", {"template_id": made["template_id"]}, token=token)
+    )
+    assert 50_000 < len(single) < server.MAX_RESULT_CHARS  # a lone call is fine
+    items = [read_item(made["template_id"], n) for n in range(1, 21)]
+    resp = batch(items, token)
+    assert resp.status_code == 200
+    results = [r["result"] for r in resp.json()]
+    texts = [r["content"][0]["text"] for r in results]
+    assert results[0]["isError"] is False
+    assert all(r["isError"] for r in results[1:])
+    assert all("batch" in t.lower() and "own" in t.lower() for t in texts[1:])
+    assert sum(len(t) for t in texts) < server.MAX_RESULT_CHARS
+
+
+def test_later_calls_are_refused_before_they_run(token, coach):
+    made = tools.create_template(coach, title="Sixty", blocks=wide_blocks(5, 6))
+    items = [read_item(made["template_id"], n) for n in range(1, 5)]
+    with mock.patch.object(tools, "get_template", wraps=tools.get_template) as spy:
+        batch(items, token)
+    assert spy.call_count == 2  # the second overran; 3 and 4 never ran
+
+
+def test_a_batch_of_small_calls_is_unaffected(token):
+    items = [msg("tools/call", n, {"name": "list_templates"}) for n in range(1, 21)]
+    body = batch(items, token).json()
+    assert len(body) == 20
+    assert not any(r["result"]["isError"] for r in body)
+
+
+def test_a_create_that_overruns_the_batch_budget_says_it_was_saved(token, coach):
+    one = text_of(create(token, "Probe"))
+    Plan.objects.filter(title="Probe").delete()
+    items = [
+        msg(
+            "tools/call",
+            n,
+            {
+                "name": "create_template",
+                "arguments": {"title": f"B{n}", "blocks": program()},
+            },
+        )
+        for n in (1, 2, 3)
+    ]
+    with mock.patch.object(server, "MAX_RESULT_CHARS", int(len(one) * 2.5)):
+        body = batch(items, token).json()
+    assert [r["result"]["isError"] for r in body] == [False, False, True]
+    assert "was created" in body[2]["result"]["content"][0]["text"]
+    assert Plan.objects.filter(title__in=["B1", "B2", "B3"]).count() == 3
+
+
+def test_a_single_call_is_not_budgeted(token, coach):
+    made = tools.create_template(coach, title="Sixty", blocks=wide_blocks(5, 6))
+    for _ in range(3):
+        r = result_of(
+            call("get_template", {"template_id": made["template_id"]}, token=token)
+        )
+        assert r["isError"] is False
+
+
+def test_descriptions_are_honest_about_limits(token):
+    tl = tool_list(token)
+    create_d = tl["create_template"]["description"]
+    assert "every problem" not in create_d
+    assert "first 50" in create_d
+    assert len(create_d) < 3500
+    list_d = tl["list_templates"]["description"]
+    assert "100 most recently modified" in list_d
+    assert "total" in list_d
+    assert "dry_run" in list_d
+    assert "id" in list_d
+
+
+def test_title_exists_text_carries_the_existing_template_id(token, coach):
+    create(token)
+    plan = Plan.objects.get(owner=coach)
+    for dry in (True, False):
+        result = result_of(create(token, dry_run=dry))
+        assert result["isError"] is True
+        text = result["content"][0]["text"]
+        assert "title_exists" in text
+        assert f'"template_id": {plan.pk}' in text
