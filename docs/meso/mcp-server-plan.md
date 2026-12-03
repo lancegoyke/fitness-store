@@ -475,34 +475,35 @@ Sources:
 
 ---
 
+## Decisions (2026-12-03)
+
+Taken from the open questions this spike raised. The package versions the
+recommendations rest on were re-checked against PyPI the same day
+(`django-oauth-toolkit` 3.4.2, `mcp` / `mcp-types` 2.3.0, `django-mcp-server`
+0.5.7 last released 2025-10-10).
+
+1. **Hosting:** (c), a hand-rolled stateless JSON-response Django view under the
+   existing gunicorn. The SDK sidecar stays the fallback.
+2. **Authorization library:** django-oauth-toolkit 3.4.x.
+3. **Client registration:** anonymous DCR restricted to Claude's callback URLs and
+   loopback redirects, rate limited and pruned, with CIMD enabled too. No
+   paste-a-client-id step for coaches.
+4. **Token lifetimes:** access token 1 hour; refresh token 90 days idle, rotating.
+5. **`create_template` annotation:** `destructiveHint: false`. The tool only
+   creates and rejects duplicate titles. Revisit before any directory listing.
+6. **Callback hosts:** allow both `claude.ai` and `claude.com` from day one.
+7. **Worker budget:** keep `WEB_CONCURRENCY=2`; revisit with real traffic.
+8. **Allowlist storage:** decided in Phase 3 with the OAuth work (an
+   admin-editable allowlist is preferred over an env list).
+
 ## Open questions for the owner
 
-1. **Hosting choice.** Confirm (c): a hand-rolled stateless Django view, with the
-   SDK sidecar as a later fallback.
-2. **Authorization library.** Confirm django-oauth-toolkit over allauth.idp (one
-   new dependency and a migration set).
-3. **Client registration.** Accept anonymous DCR (restricted to Claude's callback
-   URLs and loopback, rate limited, pruned) as the primary path, with CIMD enabled
-   too, or require each coach to paste a pre-registered client id (more friction,
-   no open registration endpoint)?
-4. **Token lifetimes.** Proposed: access token 1 hour, refresh token sliding 90
-   days idle with rotation. Acceptable, or shorter?
-5. **Public hostname for testing.** Which domain and named tunnel for claude.ai
+1. **Public hostname for testing.** Which domain and named tunnel for claude.ai
    tests, and which Claude plan and account will add the connector (Free allows one
-   custom connector; Team needs an Owner)?
-6. **`create_template` annotation.** Anthropic's directory checklist says writes get
-   `destructiveHint: true`; the MCP spec's meaning (overwrite or delete) says
-   `false` for a create-only tool that rejects duplicates. Custom connectors are not
-   reviewed, so either works today. Which do we ship before a directory listing?
-7. **Allowlist storage.** Admin-toggled flag on the coach profile (preferred) or env
-   list only?
-8. **Directory listing.** Out of scope for v1, but it changes auth choices (CIMD or
+   custom connector; Team needs an Owner)? Needed at Phase 4.
+2. **Directory listing.** Out of scope for v1, but it changes auth choices (CIMD or
    Anthropic-held credentials preferred over DCR for high traffic). Decide before
    Phase 5.
-9. **Callback host.** Allow both `claude.ai` and `claude.com` callbacks from day one
-   (recommended, since the change is unverified)?
-10. **Worker budget.** Keep `WEB_CONCURRENCY=2`, or add a worker, given that MCP
-    traffic shares the site's gunicorn workers?
 
 ### Items marked unverified in this document
 
