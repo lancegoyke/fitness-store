@@ -720,7 +720,11 @@ off, before CSRF. The view is CSRF-exempt and never looks at a session cookie.
   array of the responses to the requests in order (202 with no body if every
   item was a notification). An empty array, more than 20 items, or `initialize`
   inside a batch (that item only) is -32600. Each `tools/call` counts against
-  the rate limit. For the two newer revisions every array is -32600.
+  the rate limit. A batch also shares one result budget of
+  `MAX_RESULT_CHARS` across all its tool results: the first call whose result
+  would overrun it, and every later `tools/call` (refused before it runs), gets
+  an `isError` result telling the model to send the call on its own. A
+  `create_template` that overran has already saved; its error says so. For the two newer revisions every array is -32600.
 - **Encoding.** Responses are serialised with `ensure_ascii=True`, so nothing a
   client sends can make encoding fail. A request `id` must be an integer or a
   UTF-8-encodable string of at most 256 characters, else -32600. The whole view

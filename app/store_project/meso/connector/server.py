@@ -62,7 +62,10 @@ DEFAULT_VERSION = SUPPORTED_VERSIONS[0]  # assumed when the header is absent
 BATCH_VERSION = "2025-03-26"  # the only revision that has batches
 
 MAX_BODY_BYTES = 1024 * 1024
-MAX_RESULT_CHARS = 100_000  # Claude takes ~150,000; leave room for the envelope
+# Claude takes ~150,000; leave room for the envelope. Counts characters of the
+# result text as the model reads it. The ASCII-escaped wire form of non-ASCII
+# text can be up to six times larger; that is accepted (declined review point).
+MAX_RESULT_CHARS = 100_000
 MAX_BATCH = 20
 MAX_ID_CHARS = 256
 LIST_LIMIT = 100
@@ -257,14 +260,38 @@ def _tool_error(text):
     return {"content": [{"type": "text", "text": text}], "isError": True}
 
 
-def _handle_tool_call(user, name, args):
-    """Run one tool; return the MCP tool result. Never raises."""
+BATCH_TOO_LARGE = (
+    "The combined results of this batch are too large to return. Send this call "
+    "on its own, in its own request."
+)
+
+
+def _handle_tool_call(user, name, args, budget=None):
+    """Run one tool; return the MCP tool result. Never raises.
+
+    ``budget`` is shared by the calls of one batch: ``{"used": chars,
+    "exhausted": bool}``. Once a result has overrun ``MAX_RESULT_CHARS`` in
+    total, every later call is refused before it runs.
+    """
     started = time.monotonic()
     outcome = "ok"
     template_id = None
     try:
+        if budget is not None and budget["exhausted"]:
+            raise ConnectorError("batch_too_large", BATCH_TOO_LARGE)
         _check_arguments(name, args)
         text, template_id = _RUNNERS[name](user, args)
+        if budget is not None:
+            if budget["used"] + len(text) > MAX_RESULT_CHARS:
+                budget["exhausted"] = True
+                saved = (
+                    " The template was created before this was noticed; check "
+                    "list_templates."
+                    if name == "create_template" and template_id is not None
+                    else ""
+                )
+                raise ConnectorError("batch_too_large", BATCH_TOO_LARGE + saved)
+            budget["used"] += len(text)
         if len(text) > MAX_RESULT_CHARS:
             # Belt and braces: every tool's text obeys one cap.
             raise ConnectorError(
@@ -278,6 +305,8 @@ def _handle_tool_call(user, name, args):
     except ConnectorError as exc:
         outcome = exc.code
         result = _tool_error(_error_text(exc))
+        if budget is not None:
+            budget["used"] += len(result["content"][0]["text"])
     except Exception:  # noqa: BLE001 - client-controlled input must never 500
         outcome = "internal_error"
         logger.exception("meso.connector tool %s failed unexpectedly", name)
@@ -340,7 +369,7 @@ def _initialize(msg_id, params):
     )
 
 
-def _tools_call(user, msg_id, params):
+def _tools_call(user, msg_id, params, budget=None):
     name = params.get("name")
     if not isinstance(name, str):
         return _error(
@@ -363,10 +392,10 @@ def _tools_call(user, msg_id, params):
             "calls per minute. Wait a minute, then try again.",
             msg_id,
         )
-    return _ok(msg_id, _handle_tool_call(user, name, args))
+    return _ok(msg_id, _handle_tool_call(user, name, args, budget))
 
 
-def _dispatch(user, msg):
+def _dispatch(user, msg, budget=None):
     msg_id = msg["id"]
     method = msg["method"]
     params = msg.get("params", {})
@@ -379,7 +408,7 @@ def _dispatch(user, msg):
     if method == "tools/list":
         return _ok(msg_id, {"tools": tool_specs.tool_definitions()})
     if method == "tools/call":
-        return _tools_call(user, msg_id, params)
+        return _tools_call(user, msg_id, params, budget)
     return _error(METHOD_NOT_FOUND, f"Method not found: {method[:64]!r}.", msg_id)
 
 
@@ -404,7 +433,7 @@ def _bad_header(header):
     )
 
 
-def _process(user, msg, header, *, in_batch):
+def _process(user, msg, header, *, in_batch, budget=None):
     """One message -> ``(body or None, http_status)``.
 
     ``None`` means nothing to send back (a notification or a client response).
@@ -454,7 +483,7 @@ def _process(user, msg, header, *, in_batch):
         return _error(INVALID_REQUEST, _bad_header(header), msg_id), 400
     if not has_id:
         return None, 202  # notification
-    return _dispatch(user, msg), 200
+    return _dispatch(user, msg, budget), 200
 
 
 def _handle(request):
@@ -506,9 +535,13 @@ def _handle(request):
                 ),
                 400,
             )
+        budget = {"used": 0, "exhausted": False}
         bodies = [
             body
-            for body in (_process(user, item, header, in_batch=True)[0] for item in msg)
+            for body in (
+                _process(user, item, header, in_batch=True, budget=budget)[0]
+                for item in msg
+            )
             if body is not None
         ]
         return _json(bodies) if bodies else HttpResponse(status=202)
