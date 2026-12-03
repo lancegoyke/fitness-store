@@ -1277,3 +1277,73 @@ class TestRoundTripContract:
             .values_list("line", "text")
         )
         assert texts == {0: "5 x 5", 1: "", 2: "", 3: "Belt"}
+
+
+# ---------------------------------------------------------------------------
+# Final review round
+# ---------------------------------------------------------------------------
+
+
+class TestBoundedMessages:
+    @pytest.mark.parametrize(
+        "unit",
+        [[None] * 1_000_000, "x" * 1_000_000, {"k": [1] * 1000}, 10**5000],
+        ids=["list", "string", "dict", "bigint"],
+    )
+    def test_unit_message_is_short_and_fast(self, coach, unit):
+        import time
+
+        start = time.monotonic()
+        errors = errors_of(coach, unit=unit)
+        assert time.monotonic() - start < 1
+        assert len(errors) == 1
+        assert len(errors[0]) < 200
+
+    def test_list_unit_reports_type_only(self, coach):
+        assert errors_of(coach, unit=["kg"]) == [
+            "unit must be one of 'kg', 'lb', got a list."
+        ]
+
+    def test_huge_unknown_key_and_numbers_are_bounded(self, coach):
+        blocks = minimal_blocks()
+        blocks[0]["x" * 1_000_000] = 1
+        blocks[0]["week_count"] = 10**5000
+        blocks[0]["days"][0]["day_number"] = 10**5000
+        errors = errors_of(coach, blocks=blocks)
+        assert all(len(e) < 300 for e in errors)
+
+
+class TestCatalogAndWhitespaceDifferences:
+    def test_designer_row_surrounding_whitespace_recreated_trimmed(self, coach):
+        created = create_template(coach, title="Src", blocks=minimal_blocks())
+        ExerciseSlot.objects.filter(
+            session_slot__mesocycle__plan_id=created["template_id"]
+        ).update(name=" Squat ", tempo=" 301 ", rest=" 90s ")
+        got = get_template(coach, created["template_id"])
+        row = got["blocks"][0]["days"][0]["exercises"][0]
+        assert (row["name"], row["tempo"], row["rest"]) == (" Squat ", " 301 ", " 90s ")
+        again = create_template(coach, title="Copy", blocks=got["blocks"])
+        copy_row = ExerciseSlot.objects.get(
+            session_slot__mesocycle__plan_id=again["template_id"]
+        )
+        assert (copy_row.name, copy_row.tempo, copy_row.rest) == ("Squat", "301", "90s")
+
+    def test_catalog_link_exported_by_name_and_not_recreated(self, coach):
+        from store_project.exercises.factories import ExerciseFactory
+
+        created = create_template(coach, title="Src", blocks=minimal_blocks())
+        catalog = ExerciseFactory(name="Back squat")
+        ExerciseSlot.objects.filter(
+            session_slot__mesocycle__plan_id=created["template_id"]
+        ).update(exercise=catalog)
+        got = get_template(coach, created["template_id"])
+        row = got["blocks"][0]["days"][0]["exercises"][0]
+        assert row["name"] == "Squat"
+        assert "exercise" not in row
+        assert "exercise_id" not in row
+        again = create_template(coach, title="Copy", blocks=got["blocks"])
+        copy_row = ExerciseSlot.objects.get(
+            session_slot__mesocycle__plan_id=again["template_id"]
+        )
+        assert copy_row.name == "Squat"
+        assert copy_row.exercise_id is None

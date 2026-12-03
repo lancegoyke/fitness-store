@@ -22,9 +22,13 @@ Round-trip contract for ``get_template`` -> ``create_template``:
   ``create_template`` accepts (a block with no live weeks or no live days, more
   than ``MAX_DAYS_PER_BLOCK`` days, a row whose name was cleared). It never
   invents structure silently.
-- Two known normalisations on re-creation: trailing whitespace in cell text,
-  sub-lines and notes is trimmed, and gaps in a cell's sub-line numbering are
-  filled with blank lines.
+- Known differences on re-creation (all normalisations, none silent invention):
+  (a) surrounding whitespace is trimmed from titles, names, tempo and rest, and
+  trailing whitespace from cell text, sub-lines and notes; (b) gaps in a cell's
+  sub-line numbering are filled with blank lines; (c) a row's link to a catalog
+  exercise (``ExerciseSlot.exercise``) is not carried: the connector reads and
+  writes exercise names only, so a re-created row has the same name but no
+  catalog link.
 """
 
 from django.db import transaction
@@ -207,7 +211,10 @@ def _block_spec(block):
 
 
 def create_template(coach, *, title, blocks, unit="lb", goal="", dry_run=False):
-    """Create a template ``Plan`` for ``coach`` (or validate it, with ``dry_run``)."""
+    """Create a template ``Plan`` for ``coach`` (or validate it, with ``dry_run``).
+
+    Rows are created by name only, with no catalog-exercise link.
+    """
     _check_caller(coach)
 
     errors = ErrorSink()
@@ -328,6 +335,8 @@ def get_template(coach, template_id):
     truthfully from its live structure; passing it back either reproduces it or
     raises ``invalid_input`` with located errors (e.g. a block with no live
     weeks or days, a row whose name was cleared). Structure is never invented.
+    Re-creation also normalises whitespace, fills sub-line gaps with blanks and
+    drops catalog-exercise links (exercise names only); see the module docstring.
     """
     _check_caller(coach)
     plan_id = _coerce_id(template_id)

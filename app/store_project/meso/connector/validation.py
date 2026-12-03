@@ -130,7 +130,7 @@ def _unknown_keys(obj, allowed, where, errors):
                 break
     for key in reported:
         errors.append(
-            f"{where}: unknown key {_short(repr(key))}; allowed keys are: "
+            f"{where}: unknown key {_show(key)}; allowed keys are: "
             + ", ".join(allowed)
         )
     if len(reported) == MAX_UNKNOWN_KEYS_REPORTED:
@@ -141,8 +141,23 @@ def _unknown_keys(obj, allowed, where, errors):
 
 
 def _short(text, limit=40):
-    text = str(text)
+    text = text if isinstance(text, str) else str(text)
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _show(value):
+    """A bounded, safe rendering of an arbitrary value for an error message.
+
+    Never ``repr``s something of unbounded size: strings are sliced first,
+    containers and huge integers are reported by type only.
+    """
+    if isinstance(value, str):
+        return repr(value[:40]) + ("…" if len(value) > 40 else "")
+    if isinstance(value, int) and not isinstance(value, bool):
+        return repr(value) if value.bit_length() <= 64 else "a very large integer"
+    if value is None or isinstance(value, (bool, float)):
+        return repr(value)
+    return _kind(value)
 
 
 def clean_title(value, field, errors, *, required):
@@ -164,7 +179,7 @@ def clean_unit(value, errors):
     if not isinstance(value, str) or value not in UNIT_VALUES:
         errors.append(
             f"unit must be one of {', '.join(repr(u) for u in UNIT_VALUES)}, "
-            f"got {_short(repr(value))}."
+            f"got {_show(value)}."
         )
         return UNIT_VALUES[0]
     return value
@@ -312,7 +327,7 @@ def _normalize_day(day, block_where, index, week_count, errors):
     if not valid_number:
         errors.append(
             f"{where}: day_number must be an integer from 1 to {MAX_DAY_NUMBER}, "
-            f"got {_short(repr(number)) if 'day_number' in day else 'nothing'}."
+            f"got {_show(number) if 'day_number' in day else 'nothing'}."
         )
     _unknown_keys(day, DAY_KEYS, where, errors)
     if "name" in day:
@@ -362,7 +377,7 @@ def _normalize_block(block, index, errors):
         errors.append(
             f"{where}: week_count must be an integer from 1 to "
             f"{MAX_WEEKS_PER_BLOCK}, got "
-            f"{_short(repr(week_count)) if 'week_count' in block else 'nothing'}."
+            f"{_show(week_count) if 'week_count' in block else 'nothing'}."
         )
         week_count = None
     days_in = block.get("days")
