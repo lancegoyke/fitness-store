@@ -116,16 +116,28 @@ def _storable(value, field, errors):
 
 
 def _unknown_keys(obj, allowed, where, errors):
-    unknown = [key for key in obj if key not in allowed]
-    for key in unknown[:MAX_UNKNOWN_KEYS_REPORTED]:
+    """Report up to ``MAX_UNKNOWN_KEYS_REPORTED`` unknown keys of ``obj``.
+
+    Stops scanning once enough are found, and counts the rest arithmetically
+    (``len(obj)`` minus the allowed keys present), so the cost does not grow
+    with the size of a hostile object.
+    """
+    reported = []
+    for key in obj:
+        if key not in allowed:
+            reported.append(key)
+            if len(reported) == MAX_UNKNOWN_KEYS_REPORTED:
+                break
+    for key in reported:
         errors.append(
             f"{where}: unknown key {_short(repr(key))}; allowed keys are: "
             + ", ".join(allowed)
         )
-    if len(unknown) > MAX_UNKNOWN_KEYS_REPORTED:
-        errors.append(
-            f"{where}: and {len(unknown) - MAX_UNKNOWN_KEYS_REPORTED} more unknown keys"
-        )
+    if len(reported) == MAX_UNKNOWN_KEYS_REPORTED:
+        present = sum(1 for key in allowed if key in obj)
+        more = len(obj) - present - len(reported)
+        if more > 0:
+            errors.append(f"{where}: and {more} more unknown keys")
 
 
 def _short(text, limit=40):

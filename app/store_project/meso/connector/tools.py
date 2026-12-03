@@ -10,6 +10,21 @@ Who may call: any authenticated, active, non-sandbox user — the UI's own rule
 the public demo sandbox is a throwaway account that must not persist real
 programs). There is deliberately no billing/subscription requirement, as in the
 UI.
+
+Round-trip contract for ``get_template`` -> ``create_template``:
+
+- A template created by ``create_template`` round-trips exactly:
+  ``create_template(title=<new>, blocks=get_template(id)["blocks"])`` produces
+  an identical program.
+- For a template edited in the designer, ``get_template`` is a truthful read of
+  the live structure. Passing it back either reproduces it or raises
+  ``invalid_input`` with located errors when the designer state is outside what
+  ``create_template`` accepts (a block with no live weeks or no live days, more
+  than ``MAX_DAYS_PER_BLOCK`` days, a row whose name was cleared). It never
+  invents structure silently.
+- Two known normalisations on re-creation: trailing whitespace in cell text,
+  sub-lines and notes is trimmed, and gaps in a cell's sub-line numbering are
+  filled with blank lines.
 """
 
 from django.db import transaction
@@ -308,11 +323,11 @@ def _coerce_id(template_id):
 def get_template(coach, template_id):
     """One template in the shape ``create_template`` accepts, live rows only.
 
-    Round-trip guarantee: passing ``blocks`` back to ``create_template`` under a
-    new title reproduces the program, for templates in which every block has at
-    least one live week and one live day. A block with none is returned
-    truthfully (``week_count`` 0 / ``days`` []) and ``create_template`` rejects
-    it with a located error rather than inventing structure.
+    Round-trip contract (see the module docstring): a template made by
+    ``create_template`` round-trips exactly. A designer-edited template is read
+    truthfully from its live structure; passing it back either reproduces it or
+    raises ``invalid_input`` with located errors (e.g. a block with no live
+    weeks or days, a row whose name was cleared). Structure is never invented.
     """
     _check_caller(coach)
     plan_id = _coerce_id(template_id)
