@@ -17,7 +17,6 @@ import hashlib
 import json
 import secrets
 from datetime import timedelta
-from unittest import mock
 from urllib.parse import parse_qs
 from urllib.parse import unquote
 from urllib.parse import urlsplit
@@ -392,19 +391,26 @@ def test_dcr_refuses_confidential_clients_and_other_grants(on):
     assert register(grant_types=["authorization_code", "password"]).status_code == 400
 
 
-def test_dcr_management_put_cannot_swap_in_a_forbidden_redirect(on):
+def test_dcr_management_route_is_a_dead_end(on):
+    """The management route is a dead end.
+
+    The library reverses this URL name into every registration response, so
+    the name stays mounted, but it must not manage anything.
+    """
     app = new_app()
+    assert app["registration_client_uri"].endswith(
+        f"/meso/oauth/register/{app['client_id']}/"
+    )
     url = u("dcr-register-management", kwargs={"client_id": app["client_id"]})
     headers = {"HTTP_AUTHORIZATION": f"Bearer {app['registration_access_token']}"}
-    body = {"client_name": "Claude", "redirect_uris": ["https://evil.example/cb"]}
-    bad = Client().put(
-        url, json.dumps(body), content_type="application/json", **headers
+    body = json.dumps(
+        {"client_name": "x", "redirect_uris": ["https://evil.example/cb"]}
     )
-    assert bad.status_code == 400
-    assert bad.json()["error"] == "invalid_redirect_uri"
-    body["redirect_uris"] = ["http://127.0.0.1:9999/cb"]
-    ok = Client().put(url, json.dumps(body), content_type="application/json", **headers)
-    assert ok.status_code == 200, ok.content
+    client = Client()
+    assert client.get(url, **headers).status_code == 404
+    put = client.put(url, body, content_type="application/json", **headers)
+    assert put.status_code == 404
+    assert client.delete(url, **headers).status_code == 404
 
 
 def test_dcr_defaults_to_a_public_client(on):
@@ -642,7 +648,7 @@ def test_authorization_server_metadata(on):
     assert doc["revocation_endpoint"] == f"{BASE}/meso/oauth/revoke_token/"
     assert doc["code_challenge_methods_supported"] == ["S256"]
     assert doc["token_endpoint_auth_methods_supported"] == ["none"]
-    assert doc["client_id_metadata_document_supported"] is True
+    assert "client_id_metadata_document_supported" not in doc  # CIMD deferred
     assert doc["response_types_supported"] == ["code"]
     assert sorted(doc["grant_types_supported"]) == [
         "authorization_code",
@@ -687,46 +693,6 @@ def test_metadata_urls_come_from_the_base_url_setting_not_the_request(on):
     )
     assert asm["issuer"] == "https://tunnel.example.org"
     assert asm["token_endpoint"].startswith("https://tunnel.example.org/")
-
-
-# ---------------------------------------------------------------------------
-# CIMD
-
-
-def test_cimd_fetcher_enforces_the_same_redirect_rules():
-    from oauth2_provider.cimd import CIMDError
-
-    from store_project.meso.connector.oauth.registration import (
-        RestrictedMetadataFetcher,
-    )
-
-    doc = {
-        "client_id": "https://claude.ai/meta",
-        "redirect_uris": ["https://evil.example/cb"],
-    }
-    target = "oauth2_provider.cimd.SafeMetadataFetcher.fetch"
-    with mock.patch(target, return_value=(doc, 300)):
-        with pytest.raises(CIMDError):
-            RestrictedMetadataFetcher().fetch("https://claude.ai/meta")
-    doc["redirect_uris"] = [CLAUDE_CALLBACK, "http://localhost:3118/callback"]
-    with mock.patch(target, return_value=(doc, 300)):
-        assert RestrictedMetadataFetcher().fetch("https://claude.ai/meta") == (
-            doc,
-            300,
-        )
-
-
-def test_cimd_client_ids_only_from_allowed_hosts(on, coach):
-    _, challenge = pkce_pair()
-    browser = Client()
-    browser.force_login(coach)
-    with mock.patch("oauth2_provider.cimd.SafeMetadataFetcher.fetch") as fetch:
-        resp = browser.get(
-            u("authorize"),
-            authz_params({"client_id": "https://evil.example/client.json"}, challenge),
-        )
-    fetch.assert_not_called()
-    assert resp.status_code in (400, 401)
 
 
 # ---------------------------------------------------------------------------
