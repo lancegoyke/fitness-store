@@ -16,8 +16,6 @@ from django.db import transaction
 from django.db.models import Count
 from django.db.models import Prefetch
 from django.db.models import Q
-from django.db.models.functions import Lower
-from django.db.models.functions import Trim
 from django.urls import reverse
 
 from store_project.meso import sandbox
@@ -32,9 +30,11 @@ from store_project.users.models import User
 
 from .validation import MAX_BLOCKS  # noqa: F401  (re-exported for callers/tests)
 from .validation import MAX_DAY_NUMBER  # noqa: F401
+from .validation import MAX_DAYS_PER_BLOCK  # noqa: F401
 from .validation import MAX_EXERCISES_PER_DAY  # noqa: F401
 from .validation import MAX_TOTAL_CELLS  # noqa: F401
 from .validation import MAX_WEEKS_PER_BLOCK  # noqa: F401
+from .validation import ErrorSink
 from .validation import clean_title
 from .validation import clean_unit
 from .validation import normalize_blocks
@@ -83,23 +83,30 @@ def _templates_for(coach):
     return Plan.objects.filter(is_template=True, owner=coach)
 
 
+def _title_key(title):
+    return title.strip().casefold()
+
+
 def _existing_with_title(coach, title):
-    """The coach's template whose title matches ``title`` case-insensitively."""
-    return (
-        _templates_for(coach)
-        .annotate(_norm=Lower(Trim("title")))
-        .filter(_norm=title.lower())
-        .order_by("pk")
-        .first()
-    )
+    """``(pk, title)`` of the lowest-pk template of ``coach`` titled like ``title``.
+
+    Compared in Python (``strip().casefold()`` on both sides), not SQL: database
+    ``LOWER``/``TRIM`` disagree with Python for tabs, non-breaking spaces and
+    non-ASCII under some PostgreSQL locales.
+    """
+    key = _title_key(title)
+    for pk, existing in _templates_for(coach).order_by("pk").values_list("pk", "title"):
+        if _title_key(existing) == key:
+            return pk, existing
+    return None
 
 
 def _raise_title_exists(existing):
     raise ConnectorError(
         "title_exists",
-        f'You already have a template titled "{existing.title}"; choose a '
+        f'You already have a template titled "{existing[1]}"; choose a '
         "different title (existing templates are never replaced).",
-        details={"template_id": existing.pk},
+        details={"template_id": existing[0]},
     )
 
 
@@ -188,19 +195,18 @@ def create_template(coach, *, title, blocks, unit="lb", goal="", dry_run=False):
     """Create a template ``Plan`` for ``coach`` (or validate it, with ``dry_run``)."""
     _check_caller(coach)
 
-    errors = []
+    errors = ErrorSink()
     clean = clean_title(title, "title", errors, required=True)
     unit = clean_unit(unit, errors)
     goal = clean_title(goal, "goal", errors, required=False)
-    normalized, block_errors = normalize_blocks(blocks)
-    errors.extend(block_errors)
+    normalized = normalize_blocks(blocks, errors)
     if errors:
         n = len(errors)
         raise ConnectorError(
             "invalid_input",
             f"The template input has {n} problem{'s' if n != 1 else ''}; fix "
             "every item in 'errors' and call again.",
-            errors,
+            errors.as_list(),
         )
 
     existing = _existing_with_title(coach, clean)
@@ -218,9 +224,13 @@ def create_template(coach, *, title, blocks, unit="lb", goal="", dry_run=False):
         return result
 
     with transaction.atomic():
-        # Serialize concurrent creates by the same coach (lock the User row, as
-        # ``views.template_create`` does) so two calls cannot both pass the
-        # duplicate-title check. ``ATOMIC_REQUESTS`` is inert here, so this
+        # Lock the coach's User row so connector calls by the same coach
+        # serialise with each other (a retried or concurrent call then sees the
+        # first one's template in the duplicate-title check). That is ALL this
+        # does: title uniqueness is NOT a system-wide invariant -- the UI's
+        # ``template_create`` always inserts "New template" and renames are
+        # unchecked -- so the check exists only to stop a retried connector call
+        # from creating a duplicate. ``ATOMIC_REQUESTS`` is inert here, so this
         # explicit transaction is what holds the lock.
         list(User.objects.select_for_update(no_key=True).filter(pk=coach.pk))
         existing = _existing_with_title(coach, clean)
@@ -296,7 +306,14 @@ def _coerce_id(template_id):
 
 
 def get_template(coach, template_id):
-    """One template in the shape ``create_template`` accepts, live rows only."""
+    """One template in the shape ``create_template`` accepts, live rows only.
+
+    Round-trip guarantee: passing ``blocks`` back to ``create_template`` under a
+    new title reproduces the program, for templates in which every block has at
+    least one live week and one live day. A block with none is returned
+    truthfully (``week_count`` 0 / ``days`` []) and ``create_template`` rejects
+    it with a located error rather than inventing structure.
+    """
     _check_caller(coach)
     plan_id = _coerce_id(template_id)
     plan = _templates_for(coach).filter(pk=plan_id).first() if plan_id else None
@@ -356,7 +373,7 @@ def get_template(coach, template_id):
         blocks.append(
             {
                 "name": meso.name,
-                "week_count": len(meso_weeks) or meso.week_count,
+                "week_count": len(meso_weeks),
                 "days": [
                     {
                         "day_number": slot.day_number,

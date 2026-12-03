@@ -3,14 +3,18 @@
 The input is parsed JSON from a language model, so nothing about its shape can
 be trusted: every check tests the type before using a value, collects *every*
 problem as a human-readable string with a location, and never raises on bad
-input. ``normalize_blocks`` returns ``(blocks, errors)``; ``blocks`` is only
-meaningful when ``errors`` is empty.
+input. Problems go into an ``ErrorSink`` (bounded: it keeps the first
+``MAX_ERRORS`` and counts the rest); ``normalize_blocks`` returns the
+normalized blocks, meaningful only when the sink is empty. A list longer than
+its cap gets one over-cap error and is never iterated.
 
 Caps reuse the designer endpoints' own constants (cell text, tempo/rest/note
 lengths, sub-line depth). The 255 name/title limit is the model columns'
 ``max_length``. The structural caps the designer never needed (blocks, weeks,
 days, rows, total cells) are named constants defined here.
 """
+
+import re
 
 from store_project.meso import views
 from store_project.meso.models import Unit
@@ -28,9 +32,13 @@ MAX_NAME = 255
 # -- invented: the designer enforces none of these -------------------------
 MAX_BLOCKS = 12  # mesocycles per template
 MAX_WEEKS_PER_BLOCK = 52  # one year of weekly columns
-MAX_DAY_NUMBER = 14  # day_number is 1..14 (two weeks of distinct days)
+MAX_DAYS_PER_BLOCK = 14  # how many days a block may contain
+MAX_DAY_NUMBER = 99  # largest day_number value (session_add is unbounded)
 MAX_EXERCISES_PER_DAY = 30  # rows per day
 MAX_TOTAL_CELLS = 3000  # rows x weeks across the whole template
+
+MAX_ERRORS = 50  # errors kept in the list returned to the caller
+MAX_UNKNOWN_KEYS_REPORTED = 5  # per object
 
 UNIT_VALUES = tuple(Unit.values)
 
@@ -63,13 +71,61 @@ def _kind(value):
     return type(value).__name__
 
 
+class ErrorSink:
+    """A bounded error collector: keeps the first ``MAX_ERRORS``, counts all."""
+
+    def __init__(self):
+        self.items = []
+        self.total = 0
+
+    def append(self, message):
+        self.total += 1
+        if len(self.items) < MAX_ERRORS:
+            self.items.append(message)
+
+    def __bool__(self):
+        return self.total > 0
+
+    def __len__(self):
+        return self.total
+
+    def as_list(self):
+        out = list(self.items)
+        if self.total > len(out):
+            out.append(f"... and {self.total - len(out)} more problems")
+        return out
+
+
+_BAD_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _storable(value, field, errors):
+    """Reject C0 controls (but tab/newline/CR) and non-UTF-8-encodable strings."""
+    bad = _BAD_CONTROL.search(value) is not None
+    if not bad:
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            bad = True
+    if bad:
+        errors.append(
+            f"{field} contains a character that cannot be stored "
+            "(control character or invalid Unicode)."
+        )
+    return not bad
+
+
 def _unknown_keys(obj, allowed, where, errors):
-    for key in obj:
-        if key not in allowed:
-            errors.append(
-                f"{where}: unknown key {str(key)[:40]!r}; allowed keys are: "
-                + ", ".join(allowed)
-            )
+    unknown = [key for key in obj if key not in allowed]
+    for key in unknown[:MAX_UNKNOWN_KEYS_REPORTED]:
+        errors.append(
+            f"{where}: unknown key {_short(repr(key))}; allowed keys are: "
+            + ", ".join(allowed)
+        )
+    if len(unknown) > MAX_UNKNOWN_KEYS_REPORTED:
+        errors.append(
+            f"{where}: and {len(unknown) - MAX_UNKNOWN_KEYS_REPORTED} more unknown keys"
+        )
 
 
 def _short(text, limit=40):
@@ -81,6 +137,8 @@ def clean_title(value, field, errors, *, required):
     """A stripped string of 1..MAX_NAME chars (or "" when optional and absent)."""
     if not isinstance(value, str):
         errors.append(f"{field} must be a string, got {_kind(value)}.")
+        return ""
+    if not _storable(value, field, errors):
         return ""
     value = value.strip()
     if required and not value:
@@ -107,6 +165,8 @@ def _optional_text(obj, key, limit, where, errors, *, strip):
     value = obj[key]
     if not isinstance(value, str):
         errors.append(f"{where}: {key} must be a string, got {_kind(value)}.")
+        return ""
+    if not _storable(value, f"{where}: {key}", errors):
         return ""
     value = value.strip() if strip else value.rstrip()
     if len(value) > limit:
@@ -154,11 +214,14 @@ def _normalize_cell(cell, where, errors):
                     f"{where}: has {len(lines)} lines; at most {MAX_SUB_LINES} "
                     "sub-lines are allowed under one cell."
                 )
+                lines = []
             for n, line in enumerate(lines, start=1):
                 if not isinstance(line, str):
                     errors.append(
                         f"{where}: lines[{n}] must be a string, got {_kind(line)}."
                     )
+                    continue
+                if not _storable(line, f"{where}: lines[{n}]", errors):
                     continue
                 line = line.rstrip()
                 if len(line) > MAX_CELL_TEXT:
@@ -196,6 +259,13 @@ def _normalize_exercise(ex, where, week_count, errors):
             f"{where}: weeks must be a list with one entry per week, got {_kind(weeks)}."
         )
         cells = []
+    elif len(weeks) > MAX_WEEKS_PER_BLOCK:
+        errors.append(
+            f"{where}: has {len(weeks)} week cells; a block has at most "
+            f"{MAX_WEEKS_PER_BLOCK} weeks."
+        )
+        cells = []
+        weeks = None
     else:
         cells = [
             _normalize_cell(cell, f"{where}, week {n}", errors)
@@ -250,6 +320,7 @@ def _normalize_day(day, block_where, index, week_count, errors):
                 f"{where}: has {len(exercises)} exercises; at most "
                 f"{MAX_EXERCISES_PER_DAY} per day."
             )
+            exercises = []
         for n, ex in enumerate(exercises, start=1):
             row = _normalize_exercise(ex, f"{where}, exercise {n}", week_count, errors)
             if row is not None:
@@ -292,11 +363,12 @@ def _normalize_block(block, index, errors):
     elif not days_in:
         errors.append(f"{where}: days must contain at least one day.")
     else:
-        if len(days_in) > MAX_DAY_NUMBER:
+        if len(days_in) > MAX_DAYS_PER_BLOCK:
             errors.append(
-                f"{where}: has {len(days_in)} days; at most {MAX_DAY_NUMBER} "
-                "days per block."
+                f"{where}: has {len(days_in)} days; at most "
+                f"{MAX_DAYS_PER_BLOCK} days per block."
             )
+            days_in = []
         seen = set()
         for n, day in enumerate(days_in, start=1):
             norm, number = _normalize_day(day, where, n, week_count, errors)
@@ -313,18 +385,18 @@ def _normalize_block(block, index, errors):
     return {"name": name, "week_count": week_count, "days": days}
 
 
-def normalize_blocks(blocks):
-    """Validate ``blocks``; return ``(normalized_blocks, errors)``."""
-    errors = []
+def normalize_blocks(blocks, errors):
+    """Validate ``blocks``, recording problems in ``errors``; return the blocks."""
     if not isinstance(blocks, list):
         errors.append(f"blocks must be a list of block objects, got {_kind(blocks)}.")
-        return [], errors
+        return []
     if not blocks:
         errors.append("blocks must contain at least one block.")
     if len(blocks) > MAX_BLOCKS:
         errors.append(
             f"blocks has {len(blocks)} blocks; at most {MAX_BLOCKS} are allowed."
         )
+        return []
     out = []
     total_cells = 0
     for n, block in enumerate(blocks, start=1):
@@ -341,4 +413,4 @@ def normalize_blocks(blocks):
             f"the program has {total_cells} cells (rows x weeks); at most "
             f"{MAX_TOTAL_CELLS} cells are allowed. Split it into several templates."
         )
-    return out, errors
+    return out
