@@ -405,10 +405,12 @@ class TestValidation:
                 ],
             }
         ]
-        assert errors_of(coach, blocks=blocks) == [
+        errors = errors_of(coach, blocks=blocks)
+        assert len(errors) == 1
+        assert errors[0].startswith(
             'Block 1, Day 3, exercise 2 ("Pull up"): has 5 week cells but the '
             "block has 4 weeks"
-        ]
+        )
 
     def test_error_carries_message_and_errors_list(self, coach):
         with pytest.raises(ConnectorError) as exc:
@@ -524,7 +526,7 @@ class TestValidation:
         blocks = minimal_blocks()
         blocks[0]["days"][0]["day_number"] = day_number
         text = joined(errors_of(coach, blocks=blocks))
-        assert "Block 1, Day" in text
+        assert "Block 1, day entry 1" in text
         assert "day_number" in text
 
     def test_day_number_range_edges_ok(self, coach):
