@@ -170,6 +170,7 @@ SCHEMA_KEYWORDS = {
     "maxItems",
     "additionalProperties",
     "title",
+    "pattern",
     "$schema",
 }
 TYPES = {"object", "array", "string", "integer", "number", "boolean", "null"}
@@ -216,6 +217,7 @@ def valid(value, schema):
     if kind == "string":
         return (
             isinstance(value, str)
+            and ("pattern" not in schema or re.search(schema["pattern"], value))
             and schema.get("minLength", 0)
             <= len(value)
             <= schema.get("maxLength", 10**9)
@@ -452,9 +454,9 @@ def test_invalid_request_shape(token, body):
     assert resp.json()["error"]["code"] == -32600
 
 
-def test_batches_are_rejected_with_a_clear_message(token):
+def test_batches_are_rejected_with_a_clear_message_on_newer_revisions(token):
     batch = json.dumps([{"jsonrpc": "2.0", "id": 1, "method": "ping"}])
-    for version in SUPPORTED + (None,):
+    for version in ("2025-06-18", "2025-11-25"):
         resp = post_raw(batch, token, version=version)
         assert resp.status_code == 400
         error = resp.json()["error"]
@@ -594,8 +596,17 @@ def test_create_description_teaches_the_rules(token):
         "unique",
         "overwrit",
         "log",
+        "goal",
+        "255",
+        "banner",
+        "Day 1",
+        "PRN",
+        "EXP",
+        "Off or walk",
+        "Date:",
     ):
         assert needle in d, needle
+    assert len(d) < 3500
 
 
 def test_the_example_in_the_description_is_accepted_by_a_dry_run(token, coach):
@@ -627,24 +638,21 @@ def test_create_list_get_round_trip_through_the_endpoint(token, coach):
     assert result["content"][0]["type"] == "text"
     assert "Strength II" in text
     assert "A1) Back squat" in text
-    structured = result["structuredContent"]
     plan = Plan.objects.get(owner=coach, title="Strength II")
-    assert structured["template_id"] == plan.pk
-    assert "designer_path" not in structured
-    assert structured["designer_url"].startswith(BASE + "/")
-    assert structured["designer_url"] in text
+    assert f"(id {plan.pk})" in text
+    assert BASE + tools._designer_path(plan.pk) in text
+    assert "designer_path" not in text
 
-    listed = result_of(call("list_templates", {}, token=token))["structuredContent"]
-    assert [t["template_id"] for t in listed["templates"]] == [plan.pk]
-    assert listed["templates"][0]["designer_url"].startswith(BASE + "/")
-    assert "designer_path" not in listed["templates"][0]
-    assert "Strength II" in text_of(call("list_templates", token=token))
+    listed = text_of(call("list_templates", {}, token=token))
+    assert f"id {plan.pk}:" in listed
+    assert BASE + "/" in listed
+    assert "designer_path" not in listed
+    assert "Strength II" in listed
 
     got = result_of(call("get_template", {"template_id": plan.pk}, token=token))
-    data = got["structuredContent"]
+    data = json.loads(got["content"][0]["text"])
     assert data["title"] == "Strength II"
     assert data["blocks"][0]["days"][0]["exercises"][0]["name"] == "A1) Back squat"
-    assert json.loads(got["content"][0]["text"]) == data
     assert data["designer_url"].startswith(BASE + "/")
     # what we read back is what create_template accepts
     again = call(
@@ -672,17 +680,26 @@ def test_dry_run_writes_nothing_and_says_so(token, coach):
     result = result_of(resp)
     assert result["isError"] is False
     assert "dry run" in result["content"][0]["text"].lower()
-    assert "designer_url" not in result["structuredContent"]
+    assert "designer_url" not in result["content"][0]["text"]
     assert Plan.objects.filter(is_template=True).count() == 0
 
 
-def test_structured_content_only_for_revisions_that_define_it(token):
-    old = result_of(call("list_templates", token=token, version="2025-03-26"))
-    assert "structuredContent" not in old
-    absent = result_of(call("list_templates", token=token, version=None))
-    assert "structuredContent" not in absent
-    new = result_of(call("list_templates", token=token, version="2025-06-18"))
-    assert new["structuredContent"] == {"templates": []}
+@pytest.mark.parametrize("version", [*SUPPORTED, None])
+def test_no_response_carries_structured_content(token, coach, version):
+    made = tools.create_template(coach, title="S", blocks=program())
+    for resp in (
+        call("list_templates", token=token, version=version),
+        call(
+            "get_template",
+            {"template_id": made["template_id"]},
+            token=token,
+            version=version,
+        ),
+        create(token, "S2", version=version),
+        create(token, "S3", version=version, dry_run=True),
+        create(token, "S", version=version),
+    ):
+        assert "structuredContent" not in result_of(resp)
 
 
 @pytest.mark.parametrize(
@@ -801,25 +818,24 @@ def test_one_coach_cannot_read_anothers_template(on, token):
     assert result["isError"] is True
     assert "not_found" in result["content"][0]["text"]
     assert "Theirs" not in result["content"][0]["text"]
-    listed = result_of(call("list_templates", token=token))["structuredContent"]
-    assert listed["templates"] == []
+    assert text_of(call("list_templates", token=token)) == "No templates yet."
 
 
 def test_designer_url_is_absolute_and_uses_the_configured_public_url(token, coach):
-    made = result_of(create(token, "Linked"))["structuredContent"]
+    made = text_of(create(token, "Linked"))
     plan = Plan.objects.get(title="Linked")
-    assert made["designer_url"] == BASE + tools._designer_path(plan.pk)
+    assert BASE + tools._designer_path(plan.pk) in made
     with mock.patch.object(
         server, "public_base_url", return_value="https://x.example.org"
     ):
-        got = result_of(call("get_template", {"template_id": plan.pk}, token=token))
-        listed = result_of(call("list_templates", token=token))
-    assert got["structuredContent"]["designer_url"] == (
+        got = json.loads(
+            text_of(call("get_template", {"template_id": plan.pk}, token=token))
+        )
+        listed = text_of(call("list_templates", token=token))
+    assert got["designer_url"] == (
         "https://x.example.org" + tools._designer_path(plan.pk)
     )
-    assert listed["structuredContent"]["templates"][0]["designer_url"].startswith(
-        "https://x.example.org/"
-    )
+    assert "https://x.example.org/" in listed
 
 
 # -- oversized get_template -------------------------------------------------
@@ -853,13 +869,11 @@ def test_oversized_template_asks_for_one_block_at_a_time(token, coach):
     assert result["isError"] is True
     assert "block" in result["content"][0]["text"]
     assert "one block at a time" in result["content"][0]["text"]
-    assert "structuredContent" not in result
-
     part = result_of(
         call("get_template", {"template_id": tid, "block": 2}, token=token)
     )
     assert part["isError"] is False
-    data = part["structuredContent"]
+    data = json.loads(part["content"][0]["text"])
     assert [b["name"] for b in data["blocks"]] == ["Block 2"]
     assert data["block"] == 2
     assert data["block_count"] == 3
@@ -889,7 +903,7 @@ def test_block_argument_works_on_a_small_template(token, coach):
         )
     )
     assert result["isError"] is False
-    assert result["structuredContent"]["block"] == 1
+    assert json.loads(result["content"][0]["text"])["block"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -958,3 +972,448 @@ def test_one_info_line_per_call_without_program_content(token, coach, caplog):
         assert secret not in rendered
         assert "Logged" not in rendered
         assert token not in rendered
+
+
+# ---------------------------------------------------------------------------
+# review round 1: encoding safety and the last-resort guard
+
+SURROGATE_ID = '"\\ud800"'
+
+
+def raw_rpc(method, params, rpc_id=SURROGATE_ID, **kw):
+    """A hand-built body, so lone surrogates travel as JSON escapes."""
+    body = '{"jsonrpc":"2.0","id":%s,"method":%s' % (rpc_id, json.dumps(method))
+    if params is not None:
+        body += ',"params":%s' % params
+    return post_raw(body + "}", **kw)
+
+
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("ping", None),
+        ("initialize", '{"protocolVersion":"2025-11-25"}'),
+        ("tools/list", None),
+        ("tools/call", '{"name":"list_templates"}'),
+        ("resources/list", None),
+    ],
+)
+def test_surrogate_id_is_an_invalid_request_not_a_500(token, method, params):
+    resp = raw_rpc(method, params, token=token)
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == -32600
+    resp.content.decode("ascii")
+
+
+def test_overlong_id_is_invalid(token):
+    resp = raw_rpc("ping", None, rpc_id=json.dumps("a" * 257), token=token)
+    assert resp.json()["error"]["code"] == -32600
+    ok = raw_rpc("ping", None, rpc_id=json.dumps("a" * 256), token=token)
+    assert ok.json()["result"] == {}
+
+
+def test_surrogates_inside_other_fields_never_500(token):
+    s = "\\ud800"
+    cases = [
+        raw_rpc(f"nope{s}".replace("\\ud800", "\ud800"), None, rpc_id="1", token=token),
+        raw_rpc(
+            "tools/call",
+            '{"name":"bad\\ud800tool"}',
+            rpc_id="1",
+            token=token,
+        ),
+        raw_rpc(
+            "tools/call",
+            '{"name":"list_templates","arguments":{"k\\ud800":1}}',
+            rpc_id="1",
+            token=token,
+        ),
+        raw_rpc(
+            "tools/call",
+            '{"name":"create_template","arguments":{"title":"t\\ud800","blocks":[]}}',
+            rpc_id="1",
+            token=token,
+        ),
+    ]
+    for resp in cases:
+        assert resp.status_code in (200, 400)
+        resp.content.decode("ascii")
+    assert cases[1].json()["error"]["code"] == -32602
+    assert cases[2].json()["result"]["isError"] is True
+    assert cases[3].json()["result"]["isError"] is True
+
+
+def test_an_internal_failure_is_a_json_rpc_internal_error(token, caplog):
+    with mock.patch.object(server, "_dispatch", side_effect=RuntimeError("boom")):
+        resp = rpc("ping", token=token)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["error"]["code"] == -32603
+    assert body["error"]["message"] == "Internal error"
+    assert body["id"] is None
+    assert "boom" not in resp.content.decode()
+    assert any(r.exc_info for r in caplog.records)
+
+
+def test_responses_are_pure_ascii_json(token, coach):
+    blocks = program()
+    blocks[0]["days"][0]["exercises"][0]["name"] = "A) Pull-up \u00e9\u4e2d"
+    resp = call("create_template", {"title": "T\u00e9", "blocks": blocks}, token=token)
+    resp.content.decode("ascii")
+    assert "T\u00e9" in text_of(resp)
+
+
+# ---------------------------------------------------------------------------
+# review round 1: one cap, compact summaries, bounded listing
+
+
+def wide_blocks(rows=4, weeks=4, size=None):
+    cell = "x" * (size or validation.MAX_CELL_TEXT)
+    return [
+        {
+            "name": "Wide",
+            "week_count": weeks,
+            "days": [
+                {
+                    "day_number": 1,
+                    "exercises": [
+                        {"name": f"Lift number {i}", "weeks": [cell] * weeks}
+                        for i in range(rows)
+                    ],
+                }
+            ],
+        }
+    ]
+
+
+def test_dry_run_of_huge_cells_stays_under_the_cap_and_names_each_exercise(token):
+    resp = call(
+        "create_template",
+        {"title": "Huge", "blocks": wide_blocks(), "dry_run": True},
+        token=token,
+    )
+    result = result_of(resp)
+    assert result["isError"] is False
+    text = result["content"][0]["text"]
+    assert len(text) < server.MAX_RESULT_CHARS
+    assert len(text) < 5000
+    for i in range(4):
+        assert f"Lift number {i}" in text
+    assert "\u2026" in text  # previews are truncated
+
+
+def test_forty_cell_template_returns_once_under_the_cap(token, coach):
+    made = tools.create_template(coach, title="Forty", blocks=wide_blocks(5, 8))
+    result = result_of(
+        call("get_template", {"template_id": made["template_id"]}, token=token)
+    )
+    text = result["content"][0]["text"]
+    assert len(text) <= server.MAX_RESULT_CHARS
+    assert result["isError"] is True or json.loads(text)["title"] == "Forty"
+
+
+def test_an_overlong_result_of_any_tool_becomes_a_too_large_error(token, coach):
+    tools.create_template(coach, title="One", blocks=program())
+    with mock.patch.object(server, "MAX_RESULT_CHARS", 50):
+        result = result_of(call("list_templates", token=token))
+        dry = result_of(create(token, "Other", dry_run=True))
+    for r in (result, dry):
+        assert r["isError"] is True
+        assert "too large" in r["content"][0]["text"].lower()
+        assert len(r["content"][0]["text"]) < 400
+
+
+def test_list_shows_the_100_most_recent_and_the_total(token, coach):
+    from store_project.meso.models import Plan as P
+
+    for i in range(150):
+        tools.create_template(
+            coach,
+            title=f"T{i:03d}",
+            blocks=[{"week_count": 1, "days": [{"day_number": 1}]}],
+        )
+    text = text_of(call("list_templates", token=token))
+    assert "showing 100 of 150" in text
+    assert text.count("- id ") == 100
+    newest = P.objects.filter(owner=coach).order_by("-modified", "-pk")[0]
+    assert f"id {newest.pk}:" in text
+    rows, total = tools.list_templates(coach, limit=100)
+    assert (len(rows), total) == (100, 150)
+    assert len(tools.list_templates(coach)) == 150  # the old call shape
+
+
+def test_list_under_the_limit_has_no_showing_line(token, coach):
+    tools.create_template(coach, title="One", blocks=program())
+    assert "showing" not in text_of(call("list_templates", token=token))
+
+
+def block_with(**exercise):
+    ex = {"name": "Squat", "weeks": ["5 x 5", "5 x 5"]}
+    ex.update(exercise)
+    return [{"week_count": 2, "days": [{"day_number": 1, "exercises": [ex]}]}]
+
+
+def test_summary_shows_goal_tempo_rest_and_note_marker(coach):
+    result = tools.create_template(
+        coach,
+        title="Sum",
+        goal="Mon/Wed/Fri",
+        blocks=block_with(
+            name="B) Barbell incline press",
+            tempo="201",
+            rest="3m",
+            note="keep elbows in",
+            weeks=[{"text": "4 x 2", "lines": ["RPE 8"]}, "4 x 2"],
+        ),
+        dry_run=True,
+    )
+    lines = result["summary_text"].splitlines()
+    assert lines[0] == "Sum (lb)"
+    assert lines[1] == "Goal: Mon/Wed/Fri"
+    assert (
+        "    - B) Barbell incline press [tempo 201, rest 3m, note]: 4 x 2 / RPE 8"
+        in lines
+    )
+
+
+def test_summary_without_goal_or_extras_has_no_brackets(coach):
+    result = tools.create_template(
+        coach, title="Plain", blocks=block_with(), dry_run=True
+    )
+    text = result["summary_text"]
+    assert "Goal" not in text
+    assert "    - Squat: 5 x 5" in text.splitlines()
+    assert "[" not in text
+
+
+def test_summary_preview_is_60_chars_with_sublines_joined_on_one_line(coach):
+    long = "word " * 30
+    result = tools.create_template(
+        coach,
+        title="Cut",
+        blocks=block_with(weeks=[{"text": long, "lines": ["RPE 8"]}, "x"]),
+        dry_run=True,
+    )
+    row = [ln for ln in result["summary_text"].splitlines() if "Squat" in ln][0]
+    preview = row.split(": ", 1)[1]
+    assert preview.endswith("\u2026")
+    assert len(preview) == 61
+    multi = tools.create_template(
+        coach,
+        title="Multi",
+        blocks=block_with(weeks=["a\nb", "x"]),
+        dry_run=True,
+    )
+    assert "- Squat: a b" in multi["summary_text"]
+
+
+def test_summary_is_capped_at_400_lines(coach):
+    blocks = [
+        {
+            "week_count": 1,
+            "days": [
+                {
+                    "day_number": d,
+                    "exercises": [{"name": f"E{d}-{i}"} for i in range(30)],
+                }
+                for d in range(1, 15)
+            ],
+        }
+    ]
+    result = tools.create_template(coach, title="Big", blocks=blocks, dry_run=True)
+    lines = result["summary_text"].splitlines()
+    assert len(lines) == 400
+    assert re.fullmatch(r"\u2026 and \d+ more rows", lines[-1])
+    assert result["counts"]["exercises"] == 420
+
+
+# ---------------------------------------------------------------------------
+# review round 1: JSON-RPC batches on 2025-03-26
+
+
+OLD = "2025-03-26"
+
+
+def msg(method, id=None, params=None):
+    m = {"jsonrpc": "2.0", "method": method}
+    if id is not None:
+        m["id"] = id
+    if params is not None:
+        m["params"] = params
+    return m
+
+
+def batch(items, token, version=OLD, **kw):
+    return post_raw(json.dumps(items), token, version=version, **kw)
+
+
+@pytest.mark.parametrize("version", [OLD, None])
+def test_batch_on_the_old_revision_returns_responses_in_order(token, version):
+    items = [msg("ping", 1), msg("notifications/initialized"), msg("tools/list", "b")]
+    resp = batch(items, token, version=version)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert [r["id"] for r in body] == [1, "b"]
+    assert body[0]["result"] == {}
+    assert len(body[1]["result"]["tools"]) == 3
+
+
+def test_batch_of_only_notifications_is_202(token):
+    resp = batch([msg("notifications/initialized"), msg("notifications/x")], token)
+    assert resp.status_code == 202
+    assert resp.content == b""
+
+
+def test_batch_size_limits(token):
+    assert batch([], token).status_code == 400
+    assert batch([], token).json()["error"]["code"] == -32600
+    assert batch([msg("ping", i) for i in range(1, 21)], token).status_code == 200
+    over = batch([msg("ping", i) for i in range(1, 22)], token)
+    assert over.status_code == 400
+    assert over.json()["error"]["code"] == -32600
+
+
+def test_initialize_inside_a_batch_is_an_error_for_that_item_only(token):
+    items = [msg("initialize", 1, {"protocolVersion": OLD}), msg("ping", 2), 5]
+    body = batch(items, token).json()
+    assert body[0]["error"]["code"] == -32600
+    assert body[0]["id"] == 1
+    assert body[1]["result"] == {}
+    assert body[2]["error"]["code"] == -32600
+
+
+def test_each_tools_call_in_a_batch_counts_against_the_rate_limit(on, token):
+    on.MESO_MCP_CALLS_PER_MINUTE = 3
+    items = [msg("tools/call", i, {"name": "list_templates"}) for i in range(1, 5)]
+    body = batch(items, token).json()
+    assert [("result" in r) for r in body] == [True, True, True, False]
+    assert body[3]["error"]["code"] == server.RATE_LIMITED
+
+
+@pytest.mark.parametrize("version", ["2025-06-18", "2025-11-25"])
+def test_newer_revisions_still_reject_batches(token, version):
+    resp = batch([msg("ping", 1)], token, version=version)
+    assert resp.status_code == 400
+    assert "batch" in resp.json()["error"]["message"].lower()
+
+
+def test_a_surrogate_id_inside_a_batch_is_an_item_error(token):
+    body = '[{"jsonrpc":"2.0","id":"\\ud800","method":"ping"},{"jsonrpc":"2.0","id":2,"method":"ping"}]'
+    resp = post_raw(body, token, version=OLD)
+    assert resp.status_code == 200
+    out = resp.json()
+    assert out[0]["error"]["code"] == -32600
+    assert out[1]["result"] == {}
+
+
+# ---------------------------------------------------------------------------
+# review round 1: integral floats, whitespace-only names
+
+
+def test_integral_floats_are_accepted_as_integers(coach):
+    blocks = [
+        {
+            "week_count": 2.0,
+            "days": [{"day_number": 1.0, "exercises": [{"name": "Squat"}]}],
+        }
+    ]
+    made = tools.create_template(coach, title="Floaty", blocks=blocks)
+    got = tools.get_template(coach, float(made["template_id"]))
+    assert got["blocks"][0]["week_count"] == 2
+    assert got["blocks"][0]["days"][0]["day_number"] == 1
+    assert tools._coerce_id(1.0) == 1
+
+
+@pytest.mark.parametrize("value", [1.5, 1e300, float("inf"), float("nan"), 2.0**60])
+def test_non_integral_or_huge_floats_are_still_refused(coach, value):
+    assert tools._coerce_id(value) is None
+    blocks = [{"week_count": value, "days": [{"day_number": 1}]}]
+    with pytest.raises(ConnectorError) as exc:
+        tools.create_template(coach, title="Bad", blocks=blocks)
+    assert exc.value.code == "invalid_input"
+    with pytest.raises(ConnectorError) as exc:
+        tools.get_template(coach, value)
+    assert exc.value.code == "not_found"
+
+
+def test_block_argument_accepts_an_integral_float(token, coach):
+    made = tools.create_template(coach, title="Small", blocks=program())
+    result = result_of(
+        call(
+            "get_template",
+            {"template_id": float(made["template_id"]), "block": 1.0},
+            token=token,
+        )
+    )
+    assert result["isError"] is False
+    assert json.loads(result["content"][0]["text"])["block"] == 1
+    bad = result_of(
+        call(
+            "get_template",
+            {"template_id": made["template_id"], "block": 1e300},
+            token=token,
+        )
+    )
+    assert bad["isError"] is True
+
+
+def test_required_names_are_described_as_non_blank(token):
+    props = tool_list(token)["create_template"]["inputSchema"]["properties"]
+    assert props["title"]["pattern"] == "\\S"
+    ex = props["blocks"]["items"]["properties"]["days"]["items"]["properties"][
+        "exercises"
+    ]
+    assert ex["items"]["properties"]["name"]["pattern"] == "\\S"
+    schema = tool_list(token)["create_template"]["inputSchema"]
+    assert not valid({"title": "   ", "blocks": program()}, schema)
+    assert valid({"title": " a ", "blocks": program()}, schema)
+
+
+# ---------------------------------------------------------------------------
+# review round 1: the log line reaches a handler in production
+
+
+def test_the_connector_logger_is_configured_at_info_in_base_and_production(
+    settings,
+):
+    from pathlib import Path
+
+    conf = settings.LOGGING["loggers"]["meso.connector"]
+    assert conf["level"] == "INFO"
+    assert conf["handlers"]
+    prod_path = Path(settings.BASE_DIR) / "config" / "settings" / "production.py"
+    src = prod_path.read_text()
+    assert "meso.connector" in src or 'LOGGING["loggers"]' in src
+
+
+def test_the_log_line_is_emitted_at_info_through_the_configured_handler(
+    settings, token, coach
+):
+    import io
+    import logging.config
+
+    stream = io.StringIO()
+    cfg = json.loads(json.dumps(settings.LOGGING))
+    cfg["handlers"]["console"] = {
+        "class": "logging.StreamHandler",
+        "stream": stream,
+        "formatter": "console",
+    }
+    logger = logging.getLogger("meso.connector")
+    saved = (logger.level, list(logger.handlers), logger.propagate)
+    try:
+        logging.config.dictConfig(cfg)
+        blocks = program()
+        blocks[0]["days"][0]["exercises"][0]["name"] = "ZEBRA-LIFT"
+        create_resp = call(
+            "create_template", {"title": "Logged2", "blocks": blocks}, token=token
+        )
+        assert result_of(create_resp)["isError"] is False
+    finally:
+        logger.setLevel(saved[0])
+        logger.handlers[:] = saved[1]
+        logger.propagate = saved[2]
+    out = stream.getvalue()
+    assert "tools/call" in out
+    assert "INFO" in out
+    assert "ZEBRA" not in out and "Logged2" not in out
