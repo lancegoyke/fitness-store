@@ -1376,14 +1376,28 @@ def test_required_names_are_described_as_non_blank(token):
 def test_the_connector_logger_is_configured_at_info_in_base_and_production(
     settings,
 ):
+    import ast
     from pathlib import Path
 
     conf = settings.LOGGING["loggers"]["meso.connector"]
     assert conf["level"] == "INFO"
     assert conf["handlers"]
-    prod_path = Path(settings.BASE_DIR) / "config" / "settings" / "production.py"
-    src = prod_path.read_text()
-    assert "meso.connector" in src or 'LOGGING["loggers"]' in src
+    # production.py replaces LOGGING: evaluate just that assignment on top of
+    # the base value and check the connector logger survives.
+    src = (Path(settings.APP_DIR) / "config" / "settings" / "production.py").read_text()
+    node = next(
+        n
+        for n in ast.parse(src).body
+        if isinstance(n, ast.Assign) and n.targets[0].id == "LOGGING"
+    )
+    prod = eval(  # noqa: S307 - our own settings file
+        compile(ast.Expression(node.value), "production.py", "eval"),
+        {"LOGGING": settings.LOGGING},
+    )
+    assert prod["loggers"]["meso.connector"]["level"] == "INFO"
+    assert prod["loggers"]["meso.connector"]["handlers"] == ["console"]
+    assert "console" in prod["handlers"]
+    assert prod["loggers"]["django"]["level"] == "INFO"
 
 
 def test_the_log_line_is_emitted_at_info_through_the_configured_handler(

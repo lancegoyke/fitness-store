@@ -440,6 +440,27 @@ MESO_MCP_PUBLIC_URL = (
 MESO_MCP_DCR_PER_IP_PER_HOUR = int(os.environ.get("MESO_MCP_DCR_PER_IP_PER_HOUR", "30"))
 # MCP tools/call budget per user per minute (fixed window, cache-counted).
 MESO_MCP_CALLS_PER_MINUTE = int(os.environ.get("MESO_MCP_CALLS_PER_MINUTE", "60"))
+# Logging. Python's root logger has no handler here, so an INFO record from a
+# logger nobody configured is dropped. The MCP endpoint writes one INFO line per
+# tool call (ids, tool, outcome, duration; no program content) on
+# `meso.connector`; this makes sure it reaches stdout. No other logger changes.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "console": {"format": "%(asctime)s %(name)-12s %(levelname)-8s %(message)s"},
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "console"},
+    },
+    "loggers": {
+        "meso.connector": {
+            "level": "INFO",
+            "handlers": ["console"],
+            "propagate": False,
+        },
+    },
+}
 # Swappable-model settings the library reads with getattr defaults; defined so
 # Django can resolve `oauth2_provider.Application` as a swappable FK target
 # (meso.ConnectorAuthorisation).

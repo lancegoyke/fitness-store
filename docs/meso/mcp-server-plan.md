@@ -666,12 +666,17 @@ off, before CSRF. The view is CSRF-exempt and never looks at a session cookie.
   tool arguments and a non-boolean `dry_run` are handled the same way (code
   `invalid_input`). An unexpected exception is logged with `logger.exception`
   and returned as an `isError` result with a generic message.
-- Results: `content` text plus `structuredContent` (an object; `list_templates`
-  is wrapped as `{"templates": [...]}`) when the request's
-  `MCP-Protocol-Version` is 2025-06-18 or later. `designer_path` is replaced by
-  an absolute `designer_url` built from `MESO_MCP_PUBLIC_URL`. The
-  `get_template` text is the JSON itself, so a client that ignores
-  `structuredContent` still has the data.
+- Results: one `content` text block, no `structuredContent` and no
+  `outputSchema` (the text is what a model reads; sending both doubled every
+  response). `designer_path` is replaced by an absolute `designer_url` built
+  from `MESO_MCP_PUBLIC_URL`. The `get_template` text is the JSON itself. One
+  cap applies to every tool's text, `MAX_RESULT_CHARS` (100,000); a longer
+  result becomes an `isError` result saying it was too large.
+- `create_template` returns a compact, bounded summary: goal line when set, one
+  line per exercise with `[tempo .., rest .., note]` markers, each cell preview
+  the first 60 characters (sub-lines joined), at most 400 lines ending in
+  `... and N more rows`. `list_templates` shows the 100 most recently modified
+  and says "showing 100 of N" when there are more.
 - `get_template` takes an extra optional `block` (1-based) at this layer. If the
   serialised result is over 100,000 characters (`MAX_RESULT_CHARS`; Claude takes
   about 150,000) the call returns `isError` telling the model to request one
@@ -680,7 +685,10 @@ off, before CSRF. The view is CSRF-exempt and never looks at a session cookie.
   fixed one-minute window counted in the cache; any cache error fails closed.
 - Logging: one `logger.info` line per `tools/call` on the `meso.connector`
   logger: user id, tool, outcome (`ok` or the error code), template id when
-  there is one, duration in ms. No program content, arguments or tokens.
+  there is one, duration in ms. No program content, arguments or tokens. The
+  site had no handler for INFO from unconfigured loggers (root has none), so
+  `LOGGING` in `settings/base.py` now sends `meso.connector` at INFO to a
+  console handler; `production.py` keeps that entry next to its `django` one.
 - Body cap: 1 MiB, 413 above it.
 
 ### Decisions where the spec left a choice
@@ -690,7 +698,7 @@ off, before CSRF. The view is CSRF-exempt and never looks at a session cookie.
   answer with another version the server supports, preferably the latest).
   Transports, "Protocol Version Header": if `MCP-Protocol-Version` is present
   and unsupported the server MUST answer 400, so it does; if absent the server
-  SHOULD assume 2025-03-26, so it does (and so omits `structuredContent`). The
+  SHOULD assume 2025-03-26, so it does. The
   header is not checked on `initialize`, where the client has no version yet.
 - **Accept.** The client MUST send both `application/json` and
   `text/event-stream`, but we only produce JSON. We answer 406 only when the
@@ -705,12 +713,23 @@ off, before CSRF. The view is CSRF-exempt and never looks at a session cookie.
   Section 1 also records that strict `Origin` checks have rejected Anthropic's
   own requests. So `Origin` is not checked; the token is the protection. Revisit
   if the endpoint ever accepts cookies.
-- **Batches.** 2025-06-18 removed JSON-RPC batching and 2025-11-25 kept it
-  removed; 2025-03-26 let clients send them. We reject every array with -32600
-  and a message saying so, for all three revisions: Claude sends one message per
-  request, and a batch would multiply the work (and the rate-limit budget) per
-  request. A 2025-03-26 client that batches gets a clear error and can fall back
-  to single messages.
+- **Batches.** 2025-03-26 requires servers to accept JSON-RPC batch arrays;
+  2025-06-18 removed them and 2025-11-25 kept them removed. When the effective
+  revision (the header, or 2025-03-26 when it is absent) is 2025-03-26 we accept
+  an array of 1 to 20 messages, validate and dispatch each one, and return an
+  array of the responses to the requests in order (202 with no body if every
+  item was a notification). An empty array, more than 20 items, or `initialize`
+  inside a batch (that item only) is -32600. Each `tools/call` counts against
+  the rate limit. For the two newer revisions every array is -32600.
+- **Encoding.** Responses are serialised with `ensure_ascii=True`, so nothing a
+  client sends can make encoding fail. A request `id` must be an integer or a
+  UTF-8-encodable string of at most 256 characters, else -32600. The whole view
+  is wrapped: an unexpected error is logged with `logger.exception` and
+  answered as JSON-RPC -32603 "Internal error" (HTTP 200, `id` null), never a
+  Django 500.
+- **Integers.** A float with no fractional part (`4.0`) is accepted where an
+  integer is expected (week_count, day_number, template_id, block), up to 2**53;
+  anything else is refused.
 - **Rate-limit error.** A JSON-RPC error with an implementation-defined code
   (-32029) and HTTP 200, not HTTP 429, so the client shows the message to the
   model instead of treating the transport as failing.

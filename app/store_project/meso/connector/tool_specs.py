@@ -57,8 +57,11 @@ How to transcribe:
 - Sets and reps go in the cell "text" (for example "4 x 2"). Any other detail the sheet shows under it for that week, such as intensity, goes in "lines", one string per line (for example "RPE 8"). Tempo, rest and coach comments have their own exercise fields: "tempo", "rest", "note".
 - A cell is either a string (the text) or an object with "text" (required), optional "skipped" (true for a deliberately skipped week) and optional "lines".
 - Every exercise needs exactly week_count cells, or none. A rest or deload week still gets a cell; use "" for a blank one.
-- Leave out anything an athlete typed as a log (weights lifted, reps done, bodyweight, notes about how a session felt). Only the prescribed program belongs in a template.
-- Optional fields: unit (lb or kg, default lb), goal, block name, day name, tempo, rest, note.
+- Copy tempo and rest exactly as written, whatever the notation (for example "2-3m", "PRN", "EXP").
+- week_count is the number of week columns the program has. day_number is the day's number in the program (Day 1, Day 2, ...); a day "name" is optional and defaults to "Day N".
+- A row that is not really an exercise (for example "Off or walk") is entered as an exercise with no "weeks".
+- Leave out anything an athlete typed as a log (weights lifted, reps done, bodyweight, notes about how a session felt), including empty logging space under an exercise and empty "Date:" rows. Only the prescribed program belongs in a template.
+- Optional fields: unit (lb or kg, default lb); goal, a short program-level note such as the schedule banner at the top of a sheet, copied verbatim, at most 255 characters; block name; day name; tempo; rest; note.
 - Limits: at most {v.MAX_BLOCKS} blocks, {v.MAX_WEEKS_PER_BLOCK} weeks per block, {v.MAX_DAYS_PER_BLOCK} days per block, {v.MAX_EXERCISES_PER_DAY} exercises per day, {v.MAX_TOTAL_CELLS} cells in total. Split a larger program into several templates.
 
 Workflow: call once with dry_run true first. Nothing is saved; you get a summary of what would be created. Show that summary to the coach and let them confirm, then call again with dry_run false (or omitted). The title must be unique in the coach's library (ignoring case); if it is taken you get an error and nothing is created, so ask the coach for a new title. If the input is invalid you get a list of every problem with its location; fix them all and retry.
@@ -130,6 +133,7 @@ def _exercise_schema():
                 "type": "string",
                 "minLength": 1,
                 "maxLength": v.MAX_NAME,
+                "pattern": "\\S",
                 "description": 'Copied verbatim, including prefixes such as "A1)".',
             },
             "tempo": {"type": "string", "maxLength": v.MAX_TEMPO},
@@ -214,6 +218,7 @@ def _create_schema():
                 "type": "string",
                 "minLength": 1,
                 "maxLength": v.MAX_NAME,
+                "pattern": "\\S",
                 "description": "Unique in the coach's library.",
             },
             "blocks": {
