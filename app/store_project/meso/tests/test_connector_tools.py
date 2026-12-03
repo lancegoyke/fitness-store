@@ -486,7 +486,7 @@ class TestValidation:
 
     @pytest.mark.parametrize(
         "week_count",
-        [None, "4", 4.0, 4.5, True, 0, -1, tools.MAX_WEEKS_PER_BLOCK + 1],
+        [None, "4", 4.5, True, 0, -1, tools.MAX_WEEKS_PER_BLOCK + 1],
     )
     def test_bad_week_count(self, coach, week_count):
         blocks = minimal_blocks(weeks=[])
@@ -521,7 +521,7 @@ class TestValidation:
         assert "days" in joined(errors_of(coach, blocks=blocks))
 
     @pytest.mark.parametrize(
-        "day_number", [None, "1", 1.0, True, 0, -2, tools.MAX_DAY_NUMBER + 1]
+        "day_number", [None, "1", 1.5, True, 0, -2, tools.MAX_DAY_NUMBER + 1]
     )
     def test_bad_day_number(self, coach, day_number):
         blocks = minimal_blocks()

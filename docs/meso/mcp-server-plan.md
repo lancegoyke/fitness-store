@@ -541,6 +541,7 @@ Added with the OAuth authorization server (#754). Code:
 | `MESO_MCP_ALLOWED_EMAILS` | empty (nobody) | Comma-separated account emails allowed to connect; `*` = everyone. Case-insensitive. Checked before the consent screen and again on every resource request. |
 | `MESO_MCP_PUBLIC_URL` | `DOMAIN_URL` without trailing slash | Public https origin. The issuer, both metadata documents, the `WWW-Authenticate` challenge and the resource identifier (`<origin>/meso/mcp`) all come from it, never from the request. Set it explicitly behind a tunnel. |
 | `MESO_MCP_DCR_PER_IP_PER_HOUR` | `30` | Anonymous client registrations per client IP per rolling hour (429 after). |
+| `MESO_MCP_CALLS_PER_MINUTE` | `60` | `tools/call` per user per minute on the MCP endpoint (rate limited past it). |
 
 The library's models are not in the Django admin (unregistered in
 `MesoConfig.ready`). CIMD is off (see decision 3).
@@ -567,7 +568,7 @@ All routes are mounted at the site root by `config/urls.py` (before the
 | `/meso/oauth/register/<client_id>/` | always 404; the URL name stays mounted only because the library reverses it into `registration_client_uri` | exempt |
 | `/meso/settings/connected-apps/` | Connected apps (ours) | n/a (GET) |
 | `/meso/settings/connected-apps/<client_id>/revoke/` | Revoke one app (POST) | enforced |
-| `/meso/mcp` | the MCP endpoint (not part of this work) | |
+| `/meso/mcp` and `/meso/mcp/` | the MCP endpoint (see "Endpoint" below) | exempt |
 
 Not mounted: introspection, device flow, the library's application and
 authorized-token management pages, OIDC discovery.
@@ -624,3 +625,189 @@ to now, so stragglers from the old connection stay dead.
   when tokens are pruned.
 - The per-IP registration limit is per egress address; Anthropic's connector
   traffic comes from shared ranges, so all Claude users share one budget.
+
+
+---
+
+## Endpoint
+
+Code: `app/store_project/meso/connector/server.py` (view and protocol),
+`tool_specs.py` (tool titles, descriptions, JSON Schemas), `tools.py` and
+`validation.py` (the tool functions). Tests:
+`meso/tests/test_connector_server.py`. Routes in `config/urls.py`:
+`/meso/mcp` (the resource URL) and `/meso/mcp/`, the same view, no redirect in
+either direction. Both answer 404 for every method while `MESO_MCP_ENABLED` is
+off, before CSRF. The view is CSRF-exempt and never looks at a session cookie.
+
+### Supported
+
+- Transport: Streamable HTTP, stateless, `application/json` responses only. No
+  `Mcp-Session-Id`, no SSE stream. GET, DELETE and every other non-POST method
+  answer 405 with `Allow: POST`.
+- Methods: `initialize`, `ping`, `tools/list`, `tools/call`. Any notification
+  (`notifications/initialized`, `notifications/cancelled`, ...) and any client
+  response answer 202 with an empty body. Anything else is -32601.
+- Revisions: 2025-03-26, 2025-06-18, 2025-11-25. Capabilities advertised:
+  `tools` only, without `listChanged`.
+- Order of checks: flag (404), bearer auth (`authenticate_request`; `None`
+  returns `unauthorized_response` unchanged, `initialize` included), method
+  (405), `Accept` (406), body size (413), JSON parse (-32700), message shape
+  (-32600), `MCP-Protocol-Version` (400), dispatch. Auth runs before the body is
+  read.
+- Errors: -32700 parse (also invalid UTF-8 and `RecursionError` from deeply
+  nested JSON), -32600 invalid request (HTTP 400), -32601 unknown method,
+  -32602 invalid params (unknown tool, non-object `arguments`, missing `name`,
+  `params` not an object), -32029 rate limited. Parse and shape errors are HTTP
+  400 with `id` null; -32601, -32602 and -32029 are HTTP 200 with a JSON-RPC
+  error.
+- Tool problems are not protocol errors: a `ConnectorError` becomes a result
+  with `isError: true` whose text has the code, the message and every located
+  item in `errors`, so the model can fix its input and retry. Missing or unknown
+  tool arguments and a non-boolean `dry_run` are handled the same way (code
+  `invalid_input`). An unexpected exception is logged with `logger.exception`
+  and returned as an `isError` result with a generic message.
+- Results: one `content` text block, no `structuredContent` and no
+  `outputSchema` (the text is what a model reads; sending both doubled every
+  response). `designer_path` is replaced by an absolute `designer_url` built
+  from `MESO_MCP_PUBLIC_URL`. The `get_template` text is the JSON itself. One
+  cap applies to every tool's text, `MAX_RESULT_CHARS` (100,000); a longer
+  result becomes an `isError` result saying it was too large.
+- `create_template` returns a compact, bounded summary: goal line when set, one
+  line per exercise with `[tempo .., rest .., note]` markers, each cell preview
+  the first 60 characters (sub-lines joined), at most 400 lines ending in
+  `... and N more rows`. `list_templates` shows the 100 most recently modified
+  and says "showing 100 of N" when there are more.
+- `get_template` takes an extra optional `block` (1-based) at this layer. If the
+  serialised result is over 100,000 characters (`MAX_RESULT_CHARS`; Claude takes
+  about 150,000) the call returns `isError` telling the model to request one
+  block at a time. A single block that is itself too large is also an error.
+- Rate limit: `MESO_MCP_CALLS_PER_MINUTE` (default 60) `tools/call` per user,
+  fixed one-minute window counted in the cache; any cache error fails closed.
+- Logging: one `logger.info` line per `tools/call` on the `meso.connector`
+  logger: user id, tool, outcome (`ok` or the error code), template id when
+  there is one, duration in ms. No program content, arguments or tokens. The
+  site had no handler for INFO from unconfigured loggers (root has none), so
+  `LOGGING` in `settings/base.py` now sends `meso.connector` at INFO to a
+  console handler; `production.py` keeps that entry next to its `django` one.
+- Body cap: 1 MiB, 413 above it.
+
+### Decisions where the spec left a choice
+
+- **Version negotiation.** An `initialize` naming a supported revision gets that
+  revision back; anything else gets 2025-11-25, the newest we serve (the spec:
+  answer with another version the server supports, preferably the latest).
+  Transports, "Protocol Version Header": if `MCP-Protocol-Version` is present
+  and unsupported the server MUST answer 400, so it does; if absent the server
+  SHOULD assume 2025-03-26, so it does. The
+  header is not checked on `initialize`, where the client has no version yet.
+- **Accept.** The client MUST send both `application/json` and
+  `text/event-stream`, but we only produce JSON. We answer 406 only when the
+  header is present and allows none of `application/json`, `application/*`,
+  `*/*`. A missing header is accepted. Being stricter would only reject clients
+  that work.
+- **Origin.** The transport section says servers MUST validate `Origin` to stop
+  DNS rebinding. That attack lets a web page talk to a local server that trusts
+  the browser's network position. This server is remote and every request needs
+  a bearer token in the `Authorization` header, which a web page can neither
+  obtain nor be made to attach, so there is no ambient authority to borrow.
+  Section 1 also records that strict `Origin` checks have rejected Anthropic's
+  own requests. So `Origin` is not checked; the token is the protection. Revisit
+  if the endpoint ever accepts cookies.
+- **Batches.** 2025-03-26 requires servers to accept JSON-RPC batch arrays;
+  2025-06-18 removed them and 2025-11-25 kept them removed. When the effective
+  revision (the header, or 2025-03-26 when it is absent) is 2025-03-26 we accept
+  an array of 1 to 20 messages, validate and dispatch each one, and return an
+  array of the responses to the requests in order (202 with no body if every
+  item was a notification). An empty array, more than 20 items, or `initialize`
+  inside a batch (that item only) is -32600. Each `tools/call` counts against
+  the rate limit. A batch also shares one result budget of
+  `MAX_RESULT_CHARS` across all its tool results: the first call whose result
+  would overrun it, and every later `tools/call` (refused before it runs), gets
+  an `isError` result telling the model to send the call on its own. A
+  `create_template` that overran has already saved; its error says so. For the two newer revisions every array is -32600.
+- **Encoding.** Responses are serialised with `ensure_ascii=True`, so nothing a
+  client sends can make encoding fail. A request `id` must be an integer or a
+  UTF-8-encodable string of at most 256 characters, else -32600. The whole view
+  is wrapped: an unexpected error is logged with `logger.exception` and
+  answered as JSON-RPC -32603 "Internal error" (HTTP 200, `id` null), never a
+  Django 500.
+- **Integers.** A float with no fractional part (`4.0`) is accepted where an
+  integer is expected (week_count, day_number, template_id, block), up to 2**53;
+  anything else is refused.
+- **Rate-limit error.** A JSON-RPC error with an implementation-defined code
+  (-32029) and HTTP 200, not HTTP 429, so the client shows the message to the
+  model instead of treating the transport as failing.
+
+### Try it locally
+
+Start a dev server with the connector on, and a public URL that matches how you
+will call it (a token's audience must equal `<public url>/meso/mcp`):
+
+```bash
+export MESO_MCP_ENABLED=true MESO_MCP_ALLOWED_EMAILS='you@example.com' \
+       MESO_MCP_PUBLIC_URL=http://localhost:8000
+just dev
+```
+
+Mint a test token in the Django shell (`just shell`, same environment
+variables). It stands in for the OAuth flow: a client, the live-connection row
+and an access token with the right scope and audience. Tokens are stored
+hashed, so `set_token_value` is used. Use an account whose email is on the
+allowlist. This is what `db_token()` in `meso/tests/test_connector_oauth.py`
+does.
+
+```python
+import secrets
+from datetime import timedelta
+from django.utils import timezone
+from oauth2_provider.models import AccessToken, get_application_model, set_token_value
+from store_project.meso.connector.oauth.access import SCOPE, resource_url
+from store_project.meso.models import ConnectorAuthorisation
+from store_project.users.models import User
+
+user = User.objects.get(email="you@example.com")
+app = get_application_model().objects.create(
+    name="Local test",
+    client_type="public",
+    authorization_grant_type="authorization-code",
+    redirect_uris="http://localhost/callback",
+)
+ConnectorAuthorisation.objects.create(application=app, user=user)
+raw = secrets.token_urlsafe(32)
+tok = AccessToken(
+    user=user,
+    application=app,
+    scope=SCOPE,
+    resource=[resource_url()],
+    expires=timezone.now() + timedelta(hours=1),
+)
+set_token_value(tok, raw)
+tok.save()
+print(raw)
+```
+
+Then, from a shell:
+
+```bash
+export TOKEN=<the printed token>
+URL=http://localhost:8000/meso/mcp
+H=(-H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json"
+   -H "Accept: application/json, text/event-stream")
+
+# 1. initialize (no MCP-Protocol-Version header yet)
+curl -s "$URL" "${H[@]}" -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
+
+# 2. tools/list
+curl -s "$URL" "${H[@]}" -H "MCP-Protocol-Version: 2025-11-25" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+
+# 3. create_template, dry run (nothing is saved)
+curl -s "$URL" "${H[@]}" -H "MCP-Protocol-Version: 2025-11-25" \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create_template","arguments":{"title":"Curl test","dry_run":true,"blocks":[{"name":"Block 1","week_count":2,"days":[{"day_number":1,"exercises":[{"name":"A) Squat","weeks":[{"text":"4 x 5","lines":["RPE 7"]},"4 x 5"]}]}]}]}}}'
+```
+
+Without the `Authorization` header the same calls return 401 with the
+`WWW-Authenticate` challenge. Set `dry_run` to false (or drop it) to create the
+template for real. The MCP Inspector CLI works too:
+`npx @modelcontextprotocol/inspector --cli $URL --transport http --method
+tools/list --header "Authorization: Bearer $TOKEN"`.

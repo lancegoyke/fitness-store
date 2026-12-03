@@ -44,7 +44,12 @@ LOGGING = {
     "handlers": {
         "console": {"class": "logging.StreamHandler", "formatter": "console"},
     },
-    "loggers": {"django": {"level": "INFO", "handlers": ["console"]}},
+    # Root has no handler, so without an explicit entry the MCP endpoint's
+    # per-call INFO line (logger `meso.connector`) would be dropped.
+    "loggers": {
+        **LOGGING["loggers"],  # noqa: F405
+        "django": {"level": "INFO", "handlers": ["console"]},
+    },
 }
 
 # Error monitoring [Sentry]

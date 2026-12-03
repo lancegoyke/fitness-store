@@ -54,6 +54,7 @@ from .validation import MAX_EXERCISES_PER_DAY  # noqa: F401
 from .validation import MAX_TOTAL_CELLS  # noqa: F401
 from .validation import MAX_WEEKS_PER_BLOCK  # noqa: F401
 from .validation import ErrorSink
+from .validation import as_int
 from .validation import clean_title
 from .validation import clean_unit
 from .validation import normalize_blocks
@@ -132,8 +133,39 @@ def _raise_title_exists(existing):
 # -- create ---------------------------------------------------------------
 
 
-def _summary(title, unit, blocks):
+SUMMARY_MAX_LINES = 400
+SUMMARY_PREVIEW_CHARS = 60
+
+
+def _preview(cell):
+    """One short line for a week-1 cell: text and sub-lines joined, truncated."""
+    text = "skipped" if cell["skipped"] and not cell["text"] else cell["text"]
+    joined = " ".join(" / ".join(p for p in (text, *cell["lines"]) if p).split())
+    if len(joined) > SUMMARY_PREVIEW_CHARS:
+        return joined[:SUMMARY_PREVIEW_CHARS] + "\u2026"
+    return joined
+
+
+def _row_line(row):
+    extras = []
+    if row["tempo"]:
+        extras.append(f"tempo {row['tempo']}")
+    if row["rest"]:
+        extras.append(f"rest {row['rest']}")
+    if row["note"]:
+        extras.append("note")
+    line = f"    - {row['name']}"
+    if extras:
+        line += f" [{', '.join(extras)}]"
+    preview = _preview(row["weeks"][0]) if row["weeks"] else ""
+    return f"{line}: {preview}" if preview else line
+
+
+def _summary(title, unit, blocks, goal=""):
+    """A compact, bounded outline for a coach to confirm (at most 400 lines)."""
     lines = [f"{title} ({unit})"]
+    if goal:
+        lines.append(f"Goal: {goal}")
     for number, block in enumerate(blocks, start=1):
         lines.append(f"Block {number}: {block['name']} ({block['week_count']} weeks)")
         for day in block["days"]:
@@ -143,22 +175,11 @@ def _summary(title, unit, blocks):
             lines.append(f"  {label}")
             if not day["exercises"]:
                 lines.append("    (no exercises)")
-            for row in day["exercises"]:
-                first = row["weeks"][0] if row["weeks"] else None
-                cell = ""
-                if first is not None:
-                    cell = (
-                        "skipped"
-                        if first["skipped"] and not first["text"]
-                        else first["text"]
-                    )
-                    if first["lines"]:
-                        cell = (
-                            " / ".join([cell, *first["lines"]])
-                            if cell
-                            else " / ".join(first["lines"])
-                        )
-                lines.append(f"    - {row['name']}" + (f": {cell}" if cell else ""))
+            lines.extend(_row_line(row) for row in day["exercises"])
+    if len(lines) > SUMMARY_MAX_LINES:
+        omitted = lines[SUMMARY_MAX_LINES - 1 :]
+        rows = sum(1 for line in omitted if line.startswith("    - "))
+        lines = [*lines[: SUMMARY_MAX_LINES - 1], f"\u2026 and {rows} more rows"]
     return "\n".join(lines)
 
 
@@ -239,7 +260,7 @@ def create_template(coach, *, title, blocks, unit="lb", goal="", dry_run=False):
         "title": clean,
         "unit": unit,
         "counts": _counts(normalized),
-        "summary_text": _summary(clean, unit, normalized),
+        "summary_text": _summary(clean, unit, normalized, goal),
     }
     if dry_run:
         result["dry_run"] = True
@@ -284,8 +305,13 @@ def create_template(coach, *, title, blocks, unit="lb", goal="", dry_run=False):
 # -- read -----------------------------------------------------------------
 
 
-def list_templates(coach):
-    """The coach's templates, newest-modified first, in two queries (+ the auth check)."""
+def list_templates(coach, *, limit=None):
+    """The coach's templates, newest-modified first, in two queries (+ the auth check).
+
+    With ``limit`` the limit is applied in SQL and the result is
+    ``(rows, total)``: the ``limit`` most recently modified, and how many exist.
+    Without it, the plain list of every template (the original call shape).
+    """
     _check_caller(coach)
     live_weeks = Count("weeks", filter=Q(weeks__deleted_at__isnull=True))
     plans = (
@@ -300,7 +326,11 @@ def list_templates(coach):
         )
         .order_by("-modified", "-pk")
     )
-    return [
+    total = None
+    if limit is not None:
+        total = plans.count()
+        plans = plans[:limit]
+    rows = [
         {
             "template_id": plan.pk,
             "title": plan.title,
@@ -311,6 +341,7 @@ def list_templates(coach):
         }
         for plan in plans
     ]
+    return rows if limit is None else (rows, total)
 
 
 def _coerce_id(template_id):
@@ -318,6 +349,8 @@ def _coerce_id(template_id):
         return None
     if isinstance(template_id, int):
         return template_id
+    if isinstance(template_id, float):
+        return as_int(template_id)
     if (
         isinstance(template_id, str)
         and template_id.isascii()

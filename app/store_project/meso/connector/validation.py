@@ -48,8 +48,27 @@ EXERCISE_KEYS = ("name", "tempo", "rest", "note", "weeks")
 CELL_KEYS = ("text", "skipped", "lines")
 
 
+MAX_INTEGRAL_FLOAT = 2**53  # beyond this a float no longer holds every integer
+
+
+def as_int(value):
+    """``value`` as an int when it is one, or a float with no fractional part.
+
+    JSON from a model may say ``4.0`` for 4. Huge floats (and NaN/Infinity,
+    which Python's JSON parser accepts) are refused. Booleans are not numbers.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        if abs(value) <= MAX_INTEGRAL_FLOAT:
+            return int(value)
+    return None
+
+
 def _is_int(value):
-    return isinstance(value, int) and not isinstance(value, bool)
+    return as_int(value) is not None
 
 
 def _kind(value):
@@ -317,8 +336,11 @@ def _normalize_day(day, block_where, index, week_count, errors):
             f"got {_kind(day)}."
         )
         return None, None
-    number = day.get("day_number")
-    valid_number = _is_int(number) and 1 <= number <= MAX_DAY_NUMBER
+    raw_number = day.get("day_number")
+    number = as_int(raw_number)
+    valid_number = number is not None and 1 <= number <= MAX_DAY_NUMBER
+    if not valid_number:
+        number = raw_number
     where = (
         f"{block_where}, Day {number}"
         if valid_number
@@ -372,8 +394,10 @@ def _normalize_block(block, index, errors):
     else:
         name = ""
     name = name or f"Block {index}"
-    week_count = block.get("week_count")
-    if not (_is_int(week_count) and 1 <= week_count <= MAX_WEEKS_PER_BLOCK):
+    raw_week_count = block.get("week_count")
+    week_count = as_int(raw_week_count)
+    if not (week_count is not None and 1 <= week_count <= MAX_WEEKS_PER_BLOCK):
+        week_count = raw_week_count
         errors.append(
             f"{where}: week_count must be an integer from 1 to "
             f"{MAX_WEEKS_PER_BLOCK}, got "
