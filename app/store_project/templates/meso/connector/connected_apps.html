@@ -1,0 +1,43 @@
+{% extends "meso/_meso_base.html" %}
+
+{% block title %}Connected apps · Meso{% endblock %}
+
+{% block content %}
+  <div class="meso-page">
+    <div class="meso-crumbs">
+      <a href="{% url 'meso:roster' %}">Meso</a> <span>/</span>
+      <a href="{% url 'meso:settings' %}">Settings</a> <span>/</span>
+      <span>Connected apps</span>
+    </div>
+
+    <div class="meso-pagehead">
+      <div>
+        <p class="meso-eyebrow">Account</p>
+        <h1 class="meso-h1">Connected apps</h1>
+        <p class="meso-sub">Apps you have allowed to create and read templates in your Meso library. Disconnecting removes its access right away.</p>
+      </div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:14px;max-width:680px;">
+      {% for app in apps %}
+        <section class="meso-card meso-card--pad" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
+          <div>
+            <p class="meso-row-name" style="margin:0;">{{ app.name }}</p>
+            <p class="meso-sub" style="margin:4px 0 0;">
+              First authorised {{ app.first_authorised|date:"M j, Y" }}
+              {% if app.last_used %}&middot; Last used {{ app.last_used|date:"M j, Y" }}{% endif %}
+            </p>
+          </div>
+          <form method="post" action="{% url 'meso_connector:connected_app_revoke' client_id=app.client_id %}">
+            {% csrf_token %}
+            <button type="submit" class="meso-btn meso-btn--ghost">Revoke</button>
+          </form>
+        </section>
+      {% empty %}
+        <section class="meso-card meso-card--pad">
+          <p class="meso-sub" style="margin:0;">No apps are connected to your account.</p>
+        </section>
+      {% endfor %}
+    </div>
+  </div>
+{% endblock %}

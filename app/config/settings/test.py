@@ -16,6 +16,8 @@ os.environ.setdefault("MESO_STRIPE_WEBHOOK_SECRET", "test-meso-webhook-secret")
 os.environ.setdefault("TURNSTILE_SITE_KEY", "test-turnstile-site-key")
 os.environ.setdefault("TURNSTILE_SECRET_KEY", "test-turnstile-secret-key")
 os.environ.setdefault("TURNSTILE_ENDPOINT", "https://test-turnstile-endpoint.com")
+# The MCP connector's explicit public origin (read once into OAUTH2_PROVIDER).
+os.environ.setdefault("MESO_MCP_PUBLIC_URL", "https://meso.example.test")
 
 from .base import *  # noqa
 

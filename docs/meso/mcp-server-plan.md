@@ -486,8 +486,14 @@ recommendations rest on were re-checked against PyPI the same day
    existing gunicorn. The SDK sidecar stays the fallback.
 2. **Authorization library:** django-oauth-toolkit 3.4.x.
 3. **Client registration:** anonymous DCR restricted to Claude's callback URLs and
-   loopback redirects, rate limited and pruned, with CIMD enabled too. No
-   paste-a-client-id step for coaches.
+   loopback redirects, rate limited and pruned. No paste-a-client-id step for
+   coaches. **CIMD is deferred (amended after review):** with it on, an
+   anonymous `/token/` or `/authorize/` request naming a URL `client_id` on an
+   allowed host makes the server fetch that URL and persist an Application row,
+   with no rate limit. DCR is enough for claude.ai and Claude Code, so
+   `CIMD_ENABLED` stays off and the metadata no longer advertises
+   `client_id_metadata_document_supported`. Revisit with a rate limit before
+   any directory listing.
 4. **Token lifetimes:** access token 1 hour; refresh token 90 days idle, rotating.
 5. **`create_template` annotation:** `destructiveHint: false`. The tool only
    creates and rejects duplicate titles. Revisit before any directory listing.
@@ -520,3 +526,101 @@ recommendations rest on were re-checked against PyPI the same day
 - Whether cloudflared forwards the public `Host` header to the origin.
 - Claude Code's client-secret flag name; MCP Inspector's OAuth guide.
 - Behaviour of concurrent tool calls from Claude against sync workers.
+
+---
+
+## Connector (MCP) settings
+
+Added with the OAuth authorization server (#754). Code:
+`app/store_project/meso/connector/oauth/`; tests:
+`meso/tests/test_connector_oauth.py`.
+
+| Setting (env var) | Default | Meaning |
+| --- | --- | --- |
+| `MESO_MCP_ENABLED` | `false` | Master switch. Off: every URL below answers 404 and `authenticate_request` returns `None`. Nothing else on the site changes. |
+| `MESO_MCP_ALLOWED_EMAILS` | empty (nobody) | Comma-separated account emails allowed to connect; `*` = everyone. Case-insensitive. Checked before the consent screen and again on every resource request. |
+| `MESO_MCP_PUBLIC_URL` | `DOMAIN_URL` without trailing slash | Public https origin. The issuer, both metadata documents, the `WWW-Authenticate` challenge and the resource identifier (`<origin>/meso/mcp`) all come from it, never from the request. Set it explicitly behind a tunnel. |
+| `MESO_MCP_DCR_PER_IP_PER_HOUR` | `30` | Anonymous client registrations per client IP per rolling hour (429 after). |
+
+The library's models are not in the Django admin (unregistered in
+`MesoConfig.ready`). CIMD is off (see decision 3).
+
+Fixed in `OAUTH2_PROVIDER` (`config/settings/base.py`): scope `meso:templates`;
+S256-only PKCE (`COMPLIANT_BCP_RFC9700_PKCE_METHOD`); implicit and password
+grants off; tokens stored hashed (`COMPLIANT_BCP_RFC9700_TOKEN_STORAGE`);
+access token 3600 s; refresh token rotating, idle expiry 90 days, no grace
+period; public clients only.
+
+### URL map
+
+All routes are mounted at the site root by `config/urls.py` (before the
+`meso/` include) and answer 404 while the flag is off.
+
+| URL | View | CSRF |
+| --- | --- | --- |
+| `/.well-known/oauth-authorization-server` | RFC 8414 metadata (library) | n/a (GET) |
+| `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/meso/mcp` | RFC 9728 metadata (ours, subclass) | n/a (GET) |
+| `/meso/oauth/authorize/` | consent screen, allowlist gate (ours, subclass) | enforced |
+| `/meso/oauth/token/` | library | exempt |
+| `/meso/oauth/revoke_token/` | library (RFC 7009) | exempt |
+| `/meso/oauth/register/` | DCR, restricted + rate limited (ours, subclass) | exempt |
+| `/meso/oauth/register/<client_id>/` | always 404; the URL name stays mounted only because the library reverses it into `registration_client_uri` | exempt |
+| `/meso/settings/connected-apps/` | Connected apps (ours) | n/a (GET) |
+| `/meso/settings/connected-apps/<client_id>/revoke/` | Revoke one app (POST) | enforced |
+| `/meso/mcp` | the MCP endpoint (not part of this work) | |
+
+Not mounted: introspection, device flow, the library's application and
+authorized-token management pages, OIDC discovery.
+
+Resource-server hook for the endpoint:
+`store_project.meso.connector.oauth.resource.authenticate_request(request)`
+returns the `User` or `None`; `unauthorized_response(request)` is the 401 with
+`WWW-Authenticate: Bearer resource_metadata="<PRM url>", scope="meso:templates"`
+(plus `error="invalid_token"` when a bad token was presented).
+
+Housekeeping: `manage.py meso_prune_oauth [--dry-run] [--force]` (a no-op while
+`MESO_MCP_ENABLED` is off unless `--force`; the scheduled task likewise), scheduled daily by
+migration `meso/0068_register_oauth_prune_schedule` (django-q2 `Schedule` row,
+no schema change). It deletes only DCR clients older than 24 hours that have no
+`ConnectorAuthorisation` row (revoked or not) and no grant or token; selection and delete run in
+one transaction with the candidate rows locked. `meso.ConnectorAuthorisation`
+(migration `0069_connector_authorisation`, unique per application and user) is
+written in the same transaction as an approved consent (the Application row is
+locked first) and is the source of truth for whether a connection is live: it has
+`valid_from` and a nullable `revoked_at`. Revoke sets `revoked_at` (the row
+stays) and deletes grants, refresh and access tokens. A token is honoured only
+if its row is unrevoked and the token was created at or after `valid_from`;
+`ConnectorValidator.save_bearer_token` re-checks that under a row lock for both
+grant types (and the refresh token for refreshes), so a revoke that lands
+mid-exchange stores nothing. Approving again after a revoke moves `valid_from`
+to now, so stragglers from the old connection stay dead.
+
+### Items from the "unverified" list, resolved against the installed source (DOT 3.4.2)
+
+- **Path layout under a prefixed mount:** the library's metadata views derive
+  URLs from `OIDC_ISS_ENDPOINT` when set (scheme and host only), and RFC 8414
+  and 9728 documents are served by us at the root regardless of where the
+  endpoints sit. Endpoints are under `/meso/oauth/`.
+- **S256-only configuration:** `COMPLIANT_BCP_RFC9700_PKCE_METHOD = True`
+  removes `plain` from the metadata and refuses it, but only when the code is
+  issued (after the consent click); our authorize view also refuses non-S256
+  before the consent screen opens.
+- **Atomicity of refresh rotation:** `OAuth2Validator.save_bearer_token` wraps
+  the whole rotation in its own `transaction.atomic()` and locks the old refresh
+  token with `select_for_update`. Not exercised under Postgres here (tests run on
+  SQLite), so lock behaviour under concurrency is unverified.
+- **`localhost` loopback:** DOT treats `localhost` as loopback (any port) only
+  with `ALLOW_LOCALHOST_LOOPBACK = True`, which we set; `127.0.0.1` and `::1`
+  always work.
+- **Cloudflared `Host` header, Claude's callback host change, 2026-07-28
+  revision, mobile add flow, Inspector OAuth guide:** not resolvable from code;
+  still unverified.
+
+### Known limits
+
+- "Last used" is the newest access token issued for the app (each refresh
+  mints one). The library does not stamp tokens when presented.
+- "First authorised" comes from `ConnectorAuthorisation`, so it does not move
+  when tokens are pruned.
+- The per-IP registration limit is per egress address; Anthropic's connector
+  traffic comes from shared ranges, so all Claude users share one budget.

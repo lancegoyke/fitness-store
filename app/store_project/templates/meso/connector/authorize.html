@@ -1,0 +1,40 @@
+{% extends "meso/_meso_base.html" %}
+
+{% block title %}Connect an app · Meso{% endblock %}
+
+{% block content %}
+  <div class="meso-page">
+    {% if error %}
+      <div class="meso-pagehead">
+        <div>
+          <p class="meso-eyebrow">Connect an app</p>
+          <h1 class="meso-h1">This request can't be completed</h1>
+          <p class="meso-sub">{{ error.description }} ({{ error.error }})</p>
+        </div>
+      </div>
+    {% else %}
+      <div class="meso-pagehead">
+        <div>
+          <p class="meso-eyebrow">Connect an app</p>
+          <h1 class="meso-h1">Allow {{ application.name|default:"this app" }} to use Meso?</h1>
+          <p class="meso-sub">You are signed in as <strong>{{ account_email }}</strong>.</p>
+        </div>
+      </div>
+
+      <section class="meso-card meso-card--pad" style="max-width:680px;display:flex;flex-direction:column;gap:12px;">
+        <p class="meso-eyebrow">What this allows</p>
+        <p class="meso-row-name" style="margin:0;">Create and read templates in your Meso library.</p>
+        <p class="meso-sub" style="margin:0;">It cannot see athletes or their training data, and it cannot change anything else in your account. You can disconnect it at any time under Settings &rarr; Connected apps.</p>
+        <p class="meso-sub" style="margin:0;">After you choose, you are sent back to <strong>{{ redirect_host }}</strong>. Only continue if you started this from that app.</p>
+
+        <form method="post" style="display:flex;gap:10px;margin-top:6px;">
+          {% csrf_token %}
+          {% for field in form %}{% if field.is_hidden %}{{ field }}{% endif %}{% endfor %}
+          {{ form.non_field_errors }}
+          <button type="submit" name="allow" value="Authorize" class="meso-btn meso-btn--primary">Authorize</button>
+          <button type="submit" class="meso-btn meso-btn--ghost">Cancel</button>
+        </form>
+      </section>
+    {% endif %}
+  </div>
+{% endblock %}

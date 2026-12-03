@@ -44,6 +44,10 @@ urlpatterns = [
     ),
     path("backside/", admin.site.urls),
     path("cardio/", include("store_project.cardio.urls")),
+    # Meso MCP connector OAuth server (#754): well-known metadata at the root,
+    # /meso/oauth/*, /meso/settings/connected-apps/. Every view 404s unless
+    # MESO_MCP_ENABLED. Before the meso/ include so its paths are never shadowed.
+    path("", include("store_project.meso.connector.oauth.urls")),
     path("meso/", include("store_project.meso.urls", namespace="meso")),
     path(
         "challenges/", include("store_project.challenges.urls", namespace="challenges")
