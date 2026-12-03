@@ -1171,3 +1171,109 @@ class TestGetTemplateTruthfulWeekCount:
             e.startswith("Block 1") and "at least one day" in e
             for e in exc.value.errors
         )
+
+
+# ---------------------------------------------------------------------------
+# Review round 2
+# ---------------------------------------------------------------------------
+
+
+class _CountingDict(dict):
+    yielded = 0
+
+    def __iter__(self):
+        for key in super().__iter__():
+            type(self).yielded += 1
+            yield key
+
+
+class TestUnknownKeysEarlyExit:
+    def test_does_not_iterate_whole_dict_and_counts_arithmetically(self):
+        from store_project.meso.connector import validation
+
+        obj = _CountingDict({"name": "x", "days": [], "week_count": 1})
+        obj.update({f"junk{i}": 1 for i in range(200_000)})
+        _CountingDict.yielded = 0
+        errors = validation.ErrorSink()
+        validation._unknown_keys(obj, validation.BLOCK_KEYS, "Block 1", errors)
+        assert _CountingDict.yielded <= 20
+        assert len(errors.items) == 6
+        assert errors.items[-1] == "Block 1: and 199995 more unknown keys"
+        assert "junk0" in errors.items[0]
+
+
+class TestRoundTripContract:
+    def _created(self, coach, **exercise):
+        return create_template(coach, title="Src", blocks=minimal_blocks(**exercise))
+
+    def test_designer_blank_name_row_rejected_with_location(self, coach):
+        created = self._created(coach)
+        ExerciseSlot.objects.filter(
+            session_slot__mesocycle__plan_id=created["template_id"]
+        ).update(name="")
+        got = get_template(coach, created["template_id"])
+        with pytest.raises(ConnectorError) as exc:
+            create_template(coach, title="Copy", blocks=got["blocks"])
+        assert exc.value.code == "invalid_input"
+        assert any(
+            e.startswith("Block 1, Day 1, exercise 1: name must not be blank")
+            for e in exc.value.errors
+        )
+
+    def test_fifteen_live_days_rejected(self, coach):
+        created = self._created(coach)
+        meso = Mesocycle.objects.get(plan_id=created["template_id"])
+        for n in range(2, 16):
+            SessionSlot.objects.create(
+                mesocycle=meso, day_number=n, name=f"Day {n}", order=n - 1
+            )
+        got = get_template(coach, created["template_id"])
+        assert len(got["blocks"][0]["days"]) == 15
+        with pytest.raises(ConnectorError) as exc:
+            create_template(coach, title="Copy", blocks=got["blocks"])
+        assert exc.value.code == "invalid_input"
+        assert any("Block 1" in e and "15 days" in e for e in exc.value.errors)
+
+    def test_trailing_whitespace_trimmed_on_recreation(self, coach):
+        created = self._created(coach, note="Keep tight")
+        plan_id = created["template_id"]
+        Prescription.objects.filter(
+            exercise_slot__session_slot__mesocycle__plan_id=plan_id, line=0
+        ).update(text="5 x 5  ")
+        ExerciseSlot.objects.filter(session_slot__mesocycle__plan_id=plan_id).update(
+            note="Keep tight \n"
+        )
+        got = get_template(coach, plan_id)
+        first = got["blocks"][0]["days"][0]["exercises"][0]
+        assert first["weeks"][0]["text"] == "5 x 5  "
+        again = create_template(coach, title="Copy", blocks=got["blocks"])
+        copy_row = ExerciseSlot.objects.get(
+            session_slot__mesocycle__plan_id=again["template_id"]
+        )
+        assert copy_row.note == "Keep tight"
+        assert set(
+            Prescription.objects.filter(exercise_slot=copy_row).values_list(
+                "text", flat=True
+            )
+        ) == {"5 x 5"}
+
+    def test_sparse_sub_lines_filled_with_blanks_on_recreation(self, coach):
+        created = self._created(coach)
+        row = ExerciseSlot.objects.get(
+            session_slot__mesocycle__plan_id=created["template_id"]
+        )
+        week = row.session_slot.mesocycle.weeks.get(index=1)
+        Prescription.objects.create(exercise_slot=row, week=week, line=3, text="Belt")
+        got = get_template(coach, created["template_id"])
+        first = got["blocks"][0]["days"][0]["exercises"][0]
+        assert first["weeks"][0]["lines"] == ["", "", "Belt"]
+        again = create_template(coach, title="Copy", blocks=got["blocks"])
+        copy_row = ExerciseSlot.objects.get(
+            session_slot__mesocycle__plan_id=again["template_id"]
+        )
+        texts = dict(
+            Prescription.objects.filter(exercise_slot=copy_row, week__index=1)
+            .order_by("line")
+            .values_list("line", "text")
+        )
+        assert texts == {0: "5 x 5", 1: "", 2: "", 3: "Belt"}
