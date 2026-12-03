@@ -486,8 +486,14 @@ recommendations rest on were re-checked against PyPI the same day
    existing gunicorn. The SDK sidecar stays the fallback.
 2. **Authorization library:** django-oauth-toolkit 3.4.x.
 3. **Client registration:** anonymous DCR restricted to Claude's callback URLs and
-   loopback redirects, rate limited and pruned, with CIMD enabled too. No
-   paste-a-client-id step for coaches.
+   loopback redirects, rate limited and pruned. No paste-a-client-id step for
+   coaches. **CIMD is deferred (amended after review):** with it on, an
+   anonymous `/token/` or `/authorize/` request naming a URL `client_id` on an
+   allowed host makes the server fetch that URL and persist an Application row,
+   with no rate limit. DCR is enough for claude.ai and Claude Code, so
+   `CIMD_ENABLED` stays off and the metadata no longer advertises
+   `client_id_metadata_document_supported`. Revisit with a rate limit before
+   any directory listing.
 4. **Token lifetimes:** access token 1 hour; refresh token 90 days idle, rotating.
 5. **`create_template` annotation:** `destructiveHint: false`. The tool only
    creates and rejects duplicate titles. Revisit before any directory listing.
@@ -535,7 +541,9 @@ Added with the OAuth authorization server (#754). Code:
 | `MESO_MCP_ALLOWED_EMAILS` | empty (nobody) | Comma-separated account emails allowed to connect; `*` = everyone. Case-insensitive. Checked before the consent screen and again on every resource request. |
 | `MESO_MCP_PUBLIC_URL` | `DOMAIN_URL` without trailing slash | Public https origin. The issuer, both metadata documents, the `WWW-Authenticate` challenge and the resource identifier (`<origin>/meso/mcp`) all come from it, never from the request. Set it explicitly behind a tunnel. |
 | `MESO_MCP_DCR_PER_IP_PER_HOUR` | `30` | Anonymous client registrations per client IP per rolling hour (429 after). |
-| `MESO_MCP_CIMD_ALLOWED_HOSTS` | `claude.ai,claude.com` | Hosts a client-ID metadata document URL may be served from. |
+
+The library's models are not in the Django admin (unregistered in
+`MesoConfig.ready`). CIMD is off (see decision 3).
 
 Fixed in `OAUTH2_PROVIDER` (`config/settings/base.py`): scope `meso:templates`;
 S256-only PKCE (`COMPLIANT_BCP_RFC9700_PKCE_METHOD`); implicit and password
@@ -556,7 +564,7 @@ All routes are mounted at the site root by `config/urls.py` (before the
 | `/meso/oauth/token/` | library | exempt |
 | `/meso/oauth/revoke_token/` | library (RFC 7009) | exempt |
 | `/meso/oauth/register/` | DCR, restricted + rate limited (ours, subclass) | exempt |
-| `/meso/oauth/register/<client_id>/` | RFC 7592 management, PUT re-validated | exempt |
+| `/meso/oauth/register/<client_id>/` | always 404; the URL name stays mounted only because the library reverses it into `registration_client_uri` | exempt |
 | `/meso/settings/connected-apps/` | Connected apps (ours) | n/a (GET) |
 | `/meso/settings/connected-apps/<client_id>/revoke/` | Revoke one app (POST) | enforced |
 | `/meso/mcp` | the MCP endpoint (not part of this work) | |
@@ -572,7 +580,11 @@ returns the `User` or `None`; `unauthorized_response(request)` is the 401 with
 
 Housekeeping: `manage.py meso_prune_oauth [--dry-run]`, scheduled daily by
 migration `meso/0068_register_oauth_prune_schedule` (django-q2 `Schedule` row,
-no schema change).
+no schema change). It deletes only DCR clients older than 24 hours that have no
+`ConnectorAuthorisation` row and no grant or token; selection and delete run in
+one transaction with the candidate rows locked. `meso.ConnectorAuthorisation`
+(migration `0069_connector_authorisation`, unique per application and user) is
+written in the same transaction as an approved consent and removed by Revoke.
 
 ### Items from the "unverified" list, resolved against the installed source (DOT 3.4.2)
 
@@ -599,8 +611,7 @@ no schema change).
 
 - "Last used" is the newest access token issued for the app (each refresh
   mints one). The library does not stamp tokens when presented.
-- "First authorised" is the oldest token the user still has for the app;
-  revoked refresh tokens are deleted by the prune sweep, so after a sweep it
-  moves forward to the current refresh token.
+- "First authorised" comes from `ConnectorAuthorisation`, so it does not move
+  when tokens are pruned.
 - The per-IP registration limit is per egress address; Anthropic's connector
   traffic comes from shared ranges, so all Claude users share one budget.

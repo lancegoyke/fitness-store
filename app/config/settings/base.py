@@ -438,15 +438,10 @@ MESO_MCP_PUBLIC_URL = (
 ).rstrip("/")
 # Anonymous Dynamic Client Registration budget, per client IP per rolling hour.
 MESO_MCP_DCR_PER_IP_PER_HOUR = int(os.environ.get("MESO_MCP_DCR_PER_IP_PER_HOUR", "30"))
-# Hosts a Client ID Metadata Document URL may be served from (comma-separated,
-# Django ALLOWED_HOSTS syntax).
-MESO_MCP_CIMD_ALLOWED_HOSTS = [
-    host.strip()
-    for host in os.environ.get(
-        "MESO_MCP_CIMD_ALLOWED_HOSTS", "claude.ai,claude.com"
-    ).split(",")
-    if host.strip()
-]
+# Swappable-model settings the library reads with getattr defaults; defined so
+# Django can resolve `oauth2_provider.Application` as a swappable FK target
+# (meso.ConnectorAuthorisation).
+OAUTH2_PROVIDER_APPLICATION_MODEL = "oauth2_provider.Application"
 
 OAUTH2_PROVIDER = {
     # One scope; tokens are audience-bound to `<MESO_MCP_PUBLIC_URL>/meso/mcp`.
@@ -487,14 +482,13 @@ OAUTH2_PROVIDER = {
         "oauth2_provider.dcr.AllowAllDCRPermission",
     ),
     "DCR_REGISTRATION_TOKEN_EXPIRE_SECONDS": 24 * 3600,
-    # Client ID Metadata Documents, from allow-listed hosts only.
-    "CIMD_ENABLED": True,
-    "CIMD_ALLOWED_HOSTS": MESO_MCP_CIMD_ALLOWED_HOSTS,
-    "CIMD_REGISTRATION_PERMISSION_CLASSES": (
-        "oauth2_provider.cimd.HostAllowlistCIMDPermission",
-    ),
-    "CIMD_METADATA_FETCHER": (
-        "store_project.meso.connector.oauth.registration.RestrictedMetadataFetcher"
+    # Client ID Metadata Documents are deferred: DCR covers claude.ai and
+    # Claude Code, and CIMD would let an anonymous /token/ request trigger an
+    # outbound fetch and persist a client row.
+    "CIMD_ENABLED": False,
+    # Refuses a token for an authorization code whose grant was revoked.
+    "OAUTH2_VALIDATOR_CLASS": (
+        "store_project.meso.connector.oauth.validators.ConnectorValidator"
     ),
 }
 

@@ -390,17 +390,19 @@ def test_r6_exchange_whose_grant_vanished_mid_flight_stores_no_tokens(on, coach)
     app = new_app()
     verifier, challenge = pkce_pair()
     code = code_from(approve(coach, authz_params(app, challenge)))
-    real = OAuth2Validator.validate_code
+    real = OAuth2Validator.confirm_redirect_uri
 
-    def validate_then_revoke(self, client_id, code, client, request, *a, **k):
-        ok = real(self, client_id, code, client, request, *a, **k)
+    def validate_then_revoke(self, *a, **k):
+        ok = real(self, *a, **k)
         get_grant_model().objects.all().delete()  # the coach revokes right now
         return ok
 
-    with mock.patch.object(OAuth2Validator, "validate_code", validate_then_revoke):
+    with mock.patch.object(
+        OAuth2Validator, "confirm_redirect_uri", validate_then_revoke
+    ):
         resp = exchange(app, code, verifier)
     assert resp.status_code == 400
-    assert resp.json()["error"] == "invalid_grant"
+    assert json.loads(resp.content)["error"] == "invalid_grant"
     assert not get_access_token_model().objects.filter(user=coach).exists()
     assert not get_refresh_token_model().objects.exists()
 

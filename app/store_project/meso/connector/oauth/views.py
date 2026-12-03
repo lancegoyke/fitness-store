@@ -1,10 +1,9 @@
 """Views for the MCP connector's OAuth server (#754).
 
-Thin subclasses of django-oauth-toolkit's views that add the three things the
-library leaves to us: the feature flag (404 when off), the rollout allowlist
-(before consent), and the project's rules for registration and audience.
-Token, revoke and the metadata views are the library's own, wrapped only in
-``gated`` below.
+Thin subclasses of django-oauth-toolkit's views that add what the library
+leaves to us: the feature flag (404 when off, before CSRF), the rollout
+allowlist (before consent), and the project's rules for registration, redirect
+URIs and audience. Token and revoke are the library's own views.
 """
 
 import functools
@@ -25,6 +24,7 @@ from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.csrf import csrf_protect
 from oauth2_provider.compat import login_not_required
 from oauth2_provider.exceptions import OAuthToolkitError
 from oauth2_provider.models import get_access_token_model
@@ -32,10 +32,12 @@ from oauth2_provider.models import get_application_model
 from oauth2_provider.models import get_grant_model
 from oauth2_provider.models import get_refresh_token_model
 from oauth2_provider.views import AuthorizationView
-from oauth2_provider.views import DynamicClientRegistrationManagementView
 from oauth2_provider.views import DynamicClientRegistrationView
 from oauth2_provider.views import OAuthProtectedResourceMetadataView
+from oauth2_provider.views import OAuthServerMetadataView
 from oauthlib.oauth2.rfc6749.errors import InvalidRequestError
+
+from store_project.meso.models import ConnectorAuthorisation
 
 from .access import SCOPE
 from .access import canonical_resource
@@ -43,37 +45,59 @@ from .access import connector_enabled
 from .access import public_base_url
 from .access import resource_url
 from .access import user_is_allowed
+from .registration import redirect_uri_allowed
 from .registration import registration_rate_limited
+from .registration import stored_redirect_uris_error
 from .registration import validate_registration
 
+MAX_REGISTRATION_BODY = 16 * 1024
 
-def gated(view):
+
+def gated(view, *, csrf=False):
     """Wrap a view function so it answers 404 while the connector is off.
 
-    ``functools.wraps`` copies the library's ``csrf_exempt`` /
-    ``login_not_required`` markers along, so wrapping never changes CSRF
-    behaviour: token and revoke stay exempt, nothing else gains an exemption.
+    The wrapper is ``csrf_exempt`` so Django's CSRF middleware (which runs
+    before any view code) never gets to answer 403 for a disabled route. With
+    ``csrf=True`` the inner view is wrapped in ``csrf_protect``, i.e. CSRF is
+    enforced after the flag check, for views that need it. Views that are exempt
+    anyway (token, revoke, registration) pass ``csrf=False`` and keep their own
+    exemption: ``functools.wraps`` copies the library's markers across.
     """
+    inner = csrf_protect(view) if csrf else view
 
     @functools.wraps(view)
     def wrapper(request, *args, **kwargs):
         if not connector_enabled():
             raise Http404("Not found")
-        return view(request, *args, **kwargs)
+        return inner(request, *args, **kwargs)
 
+    wrapper.csrf_exempt = True
     return wrapper
 
 
-class GateMixin:
-    """Class-based equivalent of ``gated`` for views we subclass."""
-
-    def dispatch(self, request, *args, **kwargs):
-        if not connector_enabled():
-            raise Http404("Not found")
-        return super().dispatch(request, *args, **kwargs)
+def error_page(request, status, code, description):
+    """A plain error page (never a redirect) for requests we refuse outright."""
+    return render(
+        request,
+        "meso/connector/authorize.html",
+        {"error": {"error": code, "description": description}},
+        status=status,
+    )
 
 
 # --- discovery ---------------------------------------------------------------
+
+
+class AuthorizationServerMetadataView(OAuthServerMetadataView):
+    """RFC 8414 document; CIMD is deferred so that field is not advertised."""
+
+    def get(self, request, *args, **kwargs):
+        response = super().get(request, *args, **kwargs)
+        document = json.loads(response.content)
+        document.pop("client_id_metadata_document_supported", None)
+        fresh = JsonResponse(document)
+        fresh["Access-Control-Allow-Origin"] = "*"
+        return fresh
 
 
 @method_decorator(login_not_required, name="dispatch")
@@ -103,69 +127,112 @@ class ProtectedResourceMetadataView(OAuthProtectedResourceMetadataView):
 # --- registration ------------------------------------------------------------
 
 
+def _registration_error(code, description, status=400):
+    return JsonResponse(
+        {"error": code, "error_description": description}, status=status
+    )
+
+
 def _check_registration_body(request):
-    """Validate (and normalise) a registration body; an error response or None."""
+    """Validate and normalise a registration body.
+
+    Returns ``(response, submitted_redirect_count)``; ``response`` is an error
+    to send, else None. Anything unparseable is refused here: the library's own
+    parser would otherwise see it (and ``RecursionError`` is not caught there).
+    """
+    declared = request.headers.get("content-length") or "0"
+    if not declared.isdigit() or int(declared) > MAX_REGISTRATION_BODY:
+        return _registration_error(
+            "invalid_client_metadata", "Request body too large.", 413
+        ), 0
+    raw = request.body
+    if len(raw) > MAX_REGISTRATION_BODY:
+        return _registration_error(
+            "invalid_client_metadata", "Request body too large.", 413
+        ), 0
     try:
-        data = json.loads(request.body)
-    except (ValueError, UnicodeDecodeError):
-        return None  # let the library produce its own invalid_client_metadata
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        data = None
     if not isinstance(data, dict):
-        return None
+        return _registration_error(
+            "invalid_client_metadata", "Request body must be a JSON object."
+        ), 0
     problem = validate_registration(data)
     if problem:
-        code, description = problem
-        return JsonResponse(
-            {"error": code, "error_description": description}, status=400
-        )
-    request._body = json.dumps(data).encode()
-    return None
+        return _registration_error(*problem), 0
+    try:
+        request._body = json.dumps(data).encode()
+    except RecursionError:
+        return _registration_error(
+            "invalid_client_metadata", "Request body too deeply nested."
+        ), 0
+    return None, len(data["redirect_uris"])
 
 
 @method_decorator(csrf_exempt, name="dispatch")
 @method_decorator(login_not_required, name="dispatch")
-class RegistrationView(GateMixin, DynamicClientRegistrationView):
-    """Anonymous DCR, narrowed: allowed redirect URIs, public clients, rate limit."""
+class RegistrationView(DynamicClientRegistrationView):
+    """Anonymous DCR, narrowed: allowed redirect URIs, public clients, rate limit.
+
+    After the library saves the client, what it *stored* is re-validated (split
+    the way the library will split it); on any mismatch the whole registration
+    rolls back and no row remains.
+    """
 
     def post(self, request, *args, **kwargs):
         if registration_rate_limited(request):
-            response = JsonResponse(
-                {
-                    "error": "temporarily_unavailable",
-                    "error_description": "Too many registrations from this address; try again later.",
-                },
-                status=429,
+            response = _registration_error(
+                "temporarily_unavailable",
+                "Too many registrations from this address; try again later.",
+                429,
             )
             response["Retry-After"] = "3600"
             return response
-        rejected = _check_registration_body(request)
+        rejected, submitted = _check_registration_body(request)
         if rejected is not None:
             return rejected
-        return super().post(request, *args, **kwargs)
+        with transaction.atomic():
+            response = super().post(request, *args, **kwargs)
+            if response.status_code != 201:
+                return response
+            client_id = json.loads(response.content)["client_id"]
+            application = get_application_model().objects.get(client_id=client_id)
+            problem = stored_redirect_uris_error(application, submitted)
+            if problem:
+                transaction.set_rollback(True)
+                return _registration_error("invalid_redirect_uri", problem)
+        return response
 
 
 @method_decorator(csrf_exempt, name="dispatch")
 @method_decorator(login_not_required, name="dispatch")
-class RegistrationManagementView(GateMixin, DynamicClientRegistrationManagementView):
-    """RFC 7592 management; an update may not smuggle in a forbidden redirect URI."""
+class RegistrationManagementStub(View):
+    """The management URL, kept only so the library can reverse its name.
 
-    def put(self, request, client_id, *args, **kwargs):
-        rejected = _check_registration_body(request)
-        if rejected is not None:
-            return rejected
-        return super().put(request, client_id, *args, **kwargs)
+    Every registration response carries ``registration_client_uri`` built from
+    ``oauth2_provider:dcr-register-management``, so the name must exist; the
+    RFC 7592 behaviour behind it is not offered (404 for every method).
+    """
+
+    def dispatch(self, request, *args, **kwargs):
+        raise Http404("Not found")
 
 
 # --- authorize + consent -----------------------------------------------------
 
 
 @method_decorator(login_not_required, name="dispatch")
-class ConnectorAuthorizationView(GateMixin, AuthorizationView):
+class ConnectorAuthorisationView(AuthorizationView):
     """The authorize endpoint with our gates in front of the library's flow.
 
-    Before anything else: flag off is a 404, and a signed-in user who is not on
-    the allowlist gets a plain "not enabled" page (GET and POST alike, so a
-    forged POST cannot mint a code). Anonymous users fall through to the
-    library, which redirects to login and back with the full query string.
+    Flag off is handled by ``gated`` in the URLconf. Then, for a signed-in user:
+    not on the allowlist gets a plain "not enabled" page (GET and POST alike, so
+    a forged POST cannot mint a code); an application with ``skip_authorization``
+    is refused (the library would auto-approve it on GET); a ``redirect_uri``
+    that fails our own rules is refused whatever the client registered (the
+    library matches against a ``split()`` of one stored string). Anonymous users
+    fall through to the library, which redirects to login and back.
 
     Two request rewrites keep the flow honest:
 
@@ -183,7 +250,40 @@ class ConnectorAuthorizationView(GateMixin, AuthorizationView):
         if connector_enabled() and request.user.is_authenticated:
             if not user_is_allowed(request.user):
                 return render(request, "meso/connector/not_enabled.html", status=403)
+            refused = self._refuse_unsafe_client(request)
+            if refused is not None:
+                return refused
         return super().dispatch(request, *args, **kwargs)
+
+    def _refuse_unsafe_client(self, request):
+        params = request.POST if request.method == "POST" else request.GET
+        application = (
+            get_application_model()
+            .objects.filter(client_id=params.get("client_id", ""))
+            .first()
+        )
+        if application is not None and application.skip_authorization:
+            return error_page(
+                request,
+                403,
+                "access_denied",
+                "This application cannot be authorised here.",
+            )
+        redirect_uri = params.get("redirect_uri")
+        if redirect_uri:
+            uris = [redirect_uri]
+        elif application is not None:
+            uris = application.redirect_uris.split()
+        else:
+            uris = []
+        if any(not redirect_uri_allowed(uri) for uri in uris):
+            return error_page(
+                request,
+                400,
+                "invalid_request",
+                "The redirect address for this request is not allowed.",
+            )
+        return None
 
     def _pin_resource(self, request):
         if request.method == "GET":
@@ -191,19 +291,11 @@ class ConnectorAuthorizationView(GateMixin, AuthorizationView):
             query.pop("approval_prompt", None)
             for supplied in query.getlist("resource"):
                 if canonical_resource(supplied) is None:
-                    return render(
+                    return error_page(
                         request,
-                        "meso/connector/authorize.html",
-                        {
-                            "error": {
-                                "error": "invalid_target",
-                                "description": (
-                                    "This connector only issues access for the "
-                                    "Meso templates endpoint."
-                                ),
-                            }
-                        },
-                        status=400,
+                        400,
+                        "invalid_target",
+                        "This connector only issues access for the Meso templates endpoint.",
                     )
             query.setlist("resource", [resource_url()])
             request.GET = query
@@ -244,6 +336,30 @@ class ConnectorAuthorizationView(GateMixin, AuthorizationView):
         self._pin_resource(request)
         return super().post(request, *args, **kwargs)
 
+    def form_valid(self, form):
+        """Record the authorisation in the same transaction as the code.
+
+        A redirect carrying ``code=`` means consent was approved and a grant
+        was written; any other outcome (Cancel, an error) rolls nothing in.
+        """
+        with transaction.atomic():
+            response = super().form_valid(form)
+            query = urlsplit(response.headers.get("Location", "")).query
+            if form.cleaned_data.get("allow") and "code=" in query:
+                now = timezone.now()
+                application = get_application_model().objects.get(
+                    client_id=form.cleaned_data["client_id"]
+                )
+                row, created = ConnectorAuthorisation.objects.get_or_create(
+                    application=application,
+                    user=self.request.user,
+                    defaults={"first_authorised_at": now, "last_authorised_at": now},
+                )
+                if not created:
+                    row.last_authorised_at = now
+                    row.save(update_fields=["last_authorised_at"])
+        return response
+
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
         ctx["account_email"] = self.request.user.email
@@ -258,19 +374,21 @@ def connected_apps_for(user):
     """The apps ``user`` has authorised, one dict per app, newest activity first.
 
     An app is connected while the user holds a live refresh token or an
-    unexpired access token for it. ``first_authorised`` is the oldest token the
-    user still has for the app; ``last_used`` is the newest access token issued
-    (every refresh mints one), which is the closest thing to "last used" the
-    library records: it does not stamp tokens when they are presented.
+    unexpired access token for it. ``first_authorised`` comes from
+    ``ConnectorAuthorisation`` (it survives token pruning); ``last_used`` is the
+    newest access token issued (every refresh mints one), the closest thing to
+    "last used" the library records: it does not stamp tokens when presented.
     """
     now = timezone.now()
     Application = get_application_model()
     AccessToken = get_access_token_model()
-    RefreshToken = get_refresh_token_model()
     apps = Application.objects.filter(
         Q(refreshtoken__user=user, refreshtoken__revoked__isnull=True)
         | Q(accesstoken__user=user, accesstoken__expires__gt=now)
     ).distinct()
+    authorisations = {
+        a.application_id: a for a in ConnectorAuthorisation.objects.filter(user=user)
+    }
     rows = []
     for app in apps:
         access = list(
@@ -278,25 +396,26 @@ def connected_apps_for(user):
                 "created", flat=True
             )
         )
-        refresh = list(
-            RefreshToken.objects.filter(user=user, application=app).values_list(
-                "created", flat=True
-            )
+        record = authorisations.get(app.pk)
+        first = (
+            record.first_authorised_at if record else (min(access) if access else None)
         )
-        stamps = access + refresh
+        last = (
+            max(access) if access else (record.last_authorised_at if record else None)
+        )
         rows.append(
             {
                 "client_id": app.client_id,
                 "name": app.name or "Unnamed app",
-                "first_authorised": min(stamps) if stamps else None,
-                "last_used": max(access) if access else None,
+                "first_authorised": first,
+                "last_used": last,
             }
         )
     rows.sort(key=lambda r: r["last_used"] or r["first_authorised"], reverse=True)
     return rows
 
 
-class ConnectedAppsView(GateMixin, LoginRequiredMixin, View):
+class ConnectedAppsView(LoginRequiredMixin, View):
     """``/meso/settings/connected-apps/``: the signed-in user's authorised apps."""
 
     def get(self, request):
@@ -307,37 +426,29 @@ class ConnectedAppsView(GateMixin, LoginRequiredMixin, View):
         )
 
 
-class ConnectedAppRevokeView(GateMixin, LoginRequiredMixin, View):
-    """POST-only: remove this user's tokens and grants for one app (nobody else's)."""
+class ConnectedAppRevokeView(LoginRequiredMixin, View):
+    """POST-only: remove this user's access for one app (nobody else's).
+
+    One transaction. Grants go first so a code exchange racing this revoke
+    cannot issue tokens afterwards (``ConnectorValidator`` locks the grant);
+    then refresh tokens, access tokens, and the authorisation record.
+    """
 
     def post(self, request, client_id):
-        Application = get_application_model()
-        app = get_object_or_404(Application, client_id=client_id)
+        app = get_object_or_404(get_application_model(), client_id=client_id)
         mine = {"user": request.user, "application": app}
-        AccessToken = get_access_token_model()
-        RefreshToken = get_refresh_token_model()
-        Grant = get_grant_model()
         with transaction.atomic():
-            has_any = (
-                AccessToken.objects.filter(**mine).exists()
-                or RefreshToken.objects.filter(**mine).exists()
-                or Grant.objects.filter(**mine).exists()
+            known = (
+                get_grant_model().objects.filter(**mine).exists()
+                or get_refresh_token_model().objects.filter(**mine).exists()
+                or get_access_token_model().objects.filter(**mine).exists()
+                or ConnectorAuthorisation.objects.filter(**mine).exists()
             )
-            if not has_any:
+            if not known:
                 raise Http404("Not connected")
-            RefreshToken.objects.filter(**mine).delete()
-            AccessToken.objects.filter(**mine).delete()
-            Grant.objects.filter(**mine).delete()
+            get_grant_model().objects.filter(**mine).delete()
+            get_refresh_token_model().objects.filter(**mine).delete()
+            get_access_token_model().objects.filter(**mine).delete()
+            ConnectorAuthorisation.objects.filter(**mine).delete()
         messages.success(request, f"Disconnected {app.name or 'the app'}.")
         return redirect(reverse("meso_connector:connected_apps"))
-
-
-__all__ = [
-    "ConnectedAppRevokeView",
-    "ConnectedAppsView",
-    "ConnectorAuthorizationView",
-    "ProtectedResourceMetadataView",
-    "RegistrationManagementView",
-    "RegistrationView",
-    "gated",
-]

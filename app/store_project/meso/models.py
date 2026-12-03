@@ -3596,3 +3596,37 @@ class PlanAction(models.Model):
 
     def __str__(self):
         return f"{self.plan_id} · {self.stack} #{self.seq} · {self.label}"
+
+
+class ConnectorAuthorisation(models.Model):
+    """A coach approved an OAuth client for the MCP connector (#754).
+
+    Written in the same transaction as the consent that issues the code. It
+    outlives the tokens (which are pruned), so the Connected apps page keeps its
+    "first authorised" date and the prune sweep can tell a client someone really
+    authorised from one that never got past registration.
+    """
+
+    application = models.ForeignKey(
+        "oauth2_provider.Application",
+        on_delete=models.CASCADE,
+        related_name="meso_authorisations",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="meso_connector_authorisations",
+    )
+    first_authorised_at = models.DateTimeField(default=timezone.now)
+    last_authorised_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["application", "user"],
+                name="unique_connector_authorisation",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.user_id} -> app {self.application_id}"

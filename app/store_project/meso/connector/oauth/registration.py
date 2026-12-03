@@ -4,15 +4,15 @@ Claude registers itself anonymously (RFC 7591) on every fresh connection, so
 registration is open but narrow: only Claude's own callback URLs and loopback
 redirects (Claude Code, MCP Inspector) are accepted, only public clients, only
 the authorization-code grant, and each client IP gets a small hourly budget.
-The same redirect rules are applied to Client ID Metadata Documents (CIMD).
+Client ID Metadata Documents (CIMD) are deferred: the library setting stays off.
 """
 
 from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.core.cache import cache
-from oauth2_provider.cimd import CIMDError
-from oauth2_provider.cimd import SafeMetadataFetcher
+
+from store_project.pages.turnstile import client_ip
 
 # Claude web, desktop, mobile and Cowork. Exact match, no port, no query.
 HOSTED_REDIRECT_URIS = frozenset(
@@ -32,12 +32,16 @@ def redirect_uri_allowed(uri) -> bool:
     ``http://localhost`` or ``http://[::1]`` with any port and any path
     (RFC 8252 section 7.3). No userinfo, query or fragment on loopback URIs.
     """
-    if not isinstance(uri, str) or uri != uri.strip():
+    # Printable ASCII only. The library stores redirect URIs as one
+    # whitespace-joined string and later ``str.split()``s it, so any character
+    # that split (or ``isspace``) treats as a separator, in any script, would
+    # turn one accepted URI into several registered ones.
+    if not isinstance(uri, str) or not uri:
+        return False
+    if not all(0x21 <= ord(ch) <= 0x7E for ch in uri):
         return False
     if uri in HOSTED_REDIRECT_URIS:
         return True
-    if any(ch in uri for ch in "\\ \t\r\n"):
-        return False
     try:
         parts = urlsplit(uri)
         parts.port  # noqa: B018 - raises ValueError on a bad port
@@ -70,14 +74,6 @@ def redirect_uris_error(uris) -> str | None:
     return None
 
 
-def client_ip(request):
-    """The caller's IP: first ``X-Forwarded-For`` hop (Caddy sets it), else REMOTE_ADDR."""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.META.get("REMOTE_ADDR")
-
-
 def registration_rate_limited(request) -> bool:
     """Count this attempt against the caller's hourly DCR budget.
 
@@ -90,7 +86,13 @@ def registration_rate_limited(request) -> bool:
         return False
     key = f"meso:mcp:dcr:{ip}"
     cache.add(key, 0, timeout=3600)
-    return cache.incr(key) > settings.MESO_MCP_DCR_PER_IP_PER_HOUR
+    try:
+        count = cache.incr(key)
+    except ValueError:
+        # The counter expired between add() and incr(); seed it with this attempt.
+        cache.set(key, 1, timeout=3600)
+        count = 1
+    return count > settings.MESO_MCP_DCR_PER_IP_PER_HOUR
 
 
 def validate_registration(data: dict):
@@ -100,6 +102,8 @@ def validate_registration(data: dict):
     Normalising: a missing ``token_endpoint_auth_method`` becomes ``"none"``
     (the library would otherwise default to a confidential client).
     """
+    if "skip_authorization" in data:
+        return "invalid_client_metadata", "skip_authorization cannot be set."
     if "redirect_uris" not in data:
         return "invalid_redirect_uri", "redirect_uris is required"
     problem = redirect_uris_error(data["redirect_uris"])
@@ -124,17 +128,16 @@ def validate_registration(data: dict):
     return None
 
 
-class RestrictedMetadataFetcher(SafeMetadataFetcher):
-    """CIMD fetcher that applies the same redirect-URI rules as registration.
+def stored_redirect_uris_error(application, submitted_count: int) -> str | None:
+    """Re-validate what the library actually stored for ``application``.
 
-    The library fetches the client's metadata document (SSRF-guarded) and
-    checks its shape; a document naming a redirect URI we would not accept
-    through DCR is rejected here before any Application row is written.
+    The stored string is split exactly as the library will split it when it
+    matches a request; every piece must be acceptable and the count must equal
+    the number submitted, else the registration is not what was validated.
     """
-
-    def fetch(self, client_id):
-        metadata, max_age = super().fetch(client_id)
-        problem = redirect_uris_error(metadata.get("redirect_uris"))
-        if problem:
-            raise CIMDError(problem)
-        return metadata, max_age
+    stored = application.redirect_uris.split()
+    if len(stored) != submitted_count:
+        return "Stored redirect URIs do not match the submitted ones."
+    if not all(redirect_uri_allowed(uri) for uri in stored):
+        return "Stored redirect URI not allowed."
+    return None
