@@ -515,7 +515,8 @@ class TestValidation:
     def test_too_many_days(self, coach):
         blocks = minimal_blocks()
         blocks[0]["days"] = [
-            {"day_number": 1, "exercises": []} for _ in range(tools.MAX_DAY_NUMBER + 1)
+            {"day_number": 1, "exercises": []}
+            for _ in range(tools.MAX_DAYS_PER_BLOCK + 1)
         ]
         assert "days" in joined(errors_of(coach, blocks=blocks))
 
@@ -644,11 +645,11 @@ class TestValidation:
                     {"name": f"E{i}"} for i in range(tools.MAX_EXERCISES_PER_DAY)
                 ],
             }
-            for d in range(1, tools.MAX_DAY_NUMBER + 1)
+            for d in range(1, tools.MAX_DAYS_PER_BLOCK + 1)
         ]
         assert (
             tools.MAX_WEEKS_PER_BLOCK
-            * tools.MAX_DAY_NUMBER
+            * tools.MAX_DAYS_PER_BLOCK
             * tools.MAX_EXERCISES_PER_DAY
             > tools.MAX_TOTAL_CELLS
         )
@@ -933,3 +934,240 @@ class TestListTemplates:
         assert len(rows) == 6
         assert len(large) == len(small)
         assert len(large) <= 4
+
+
+# ---------------------------------------------------------------------------
+# Review round 1
+# ---------------------------------------------------------------------------
+
+BAD_CHARS = {"nul": "a\x00b", "c0": "a\x07b", "surrogate": "a\ud800b"}
+OK_CONTROLS = "a\tb\nc\rd"
+
+
+def _with_field(field, value):
+    """``(kwargs, expected location prefix)`` putting ``value`` into ``field``."""
+    if field in ("title", "goal"):
+        return {field: value}, field
+    blocks = minimal_blocks()
+    block = blocks[0]
+    day = block["days"][0]
+    ex = day["exercises"][0]
+    if field == "block name":
+        block["name"] = value
+        return {"blocks": blocks}, "Block 1: name"
+    if field == "day name":
+        day["name"] = value
+        return {"blocks": blocks}, "Block 1, Day 1: name"
+    if field == "exercise name":
+        ex["name"] = value
+        return {"blocks": blocks}, "Block 1, Day 1, exercise 1: name"
+    if field in ("tempo", "rest", "note"):
+        ex[field] = value
+        return {"blocks": blocks}, f'Block 1, Day 1, exercise 1 ("Squat"): {field}'
+    if field == "cell text":
+        ex["weeks"] = [value, "b"]
+        return {"blocks": blocks}, 'Block 1, Day 1, exercise 1 ("Squat"), week 1: text'
+    if field == "sub-line":
+        ex["weeks"] = [{"text": "a", "lines": ["ok", value]}, "b"]
+        return {"blocks": blocks}, (
+            'Block 1, Day 1, exercise 1 ("Squat"), week 1: lines[2]'
+        )
+    raise AssertionError(field)
+
+
+FIELDS = [
+    "title",
+    "goal",
+    "block name",
+    "day name",
+    "exercise name",
+    "tempo",
+    "rest",
+    "note",
+    "cell text",
+    "sub-line",
+]
+
+
+class TestUnstorableCharacters:
+    @pytest.mark.parametrize("dry_run", [False, True])
+    @pytest.mark.parametrize("kind", sorted(BAD_CHARS))
+    @pytest.mark.parametrize("field", FIELDS)
+    def test_rejected_with_located_error(self, coach, field, kind, dry_run):
+        kwargs, location = _with_field(field, BAD_CHARS[kind])
+        errors = errors_of(coach, dry_run=dry_run, **kwargs)
+        assert len(errors) == 1
+        assert errors[0].startswith(location)
+        assert "contains a character that cannot be stored" in errors[0]
+        assert "control character or invalid Unicode" in errors[0]
+        errors[0].encode("utf-8")  # the error text itself is always encodable
+
+    @pytest.mark.parametrize("field", FIELDS)
+    def test_tab_newline_cr_allowed(self, coach, field):
+        kwargs, _ = _with_field(field, OK_CONTROLS)
+        kwargs.setdefault("title", "T")
+        kwargs.setdefault("blocks", minimal_blocks())
+        assert create_template(coach, dry_run=True, **kwargs)["counts"]
+
+    def test_full_error_message_example(self, coach):
+        blocks = [
+            {
+                "week_count": 1,
+                "days": [
+                    {"day_number": 1, "exercises": []},
+                    {
+                        "day_number": 2,
+                        "exercises": [
+                            {"name": "a"},
+                            {"name": "b"},
+                            {"name": "Pull up", "note": "x\x00"},
+                        ],
+                    },
+                ],
+            }
+        ]
+        assert errors_of(coach, blocks=blocks) == [
+            'Block 1, Day 2, exercise 3 ("Pull up"): note contains a character '
+            "that cannot be stored (control character or invalid Unicode)."
+        ]
+
+
+class TestBoundedWork:
+    def test_huge_blocks_list_is_not_iterated(self, coach):
+        import time
+
+        start = time.monotonic()
+        errors = errors_of(coach, blocks=[None] * 100_000)
+        assert time.monotonic() - start < 1
+        assert len(errors) == 1
+        assert "100000" in errors[0]
+
+    def test_over_cap_lists_are_not_iterated(self, coach):
+        # Entries that would each produce an error if looked at: only the
+        # single over-cap error appears.
+        over = [None] * 200
+        blocks = minimal_blocks()
+        blocks[0]["days"] = over
+        assert len(errors_of(coach, blocks=blocks)) == 1
+        blocks = minimal_blocks()
+        blocks[0]["days"][0]["exercises"] = over
+        assert len(errors_of(coach, blocks=blocks)) == 1
+        blocks = minimal_blocks(weeks=over)
+        assert len(errors_of(coach, blocks=blocks)) == 1
+        blocks = minimal_blocks(weeks=[{"text": "a", "lines": [5] * 200}, "b"])
+        assert len(errors_of(coach, blocks=blocks)) == 1
+
+    def test_unknown_keys_reported_at_most_five_then_count(self, coach):
+        blocks = minimal_blocks()
+        blocks[0].update({f"key{i:04d}": 1 for i in range(1000)})
+        errors = errors_of(coach, blocks=blocks)
+        assert len(errors) <= 7
+        text = joined(errors)
+        assert "key0000" in text
+        assert "key0004" in text
+        assert "key0005" not in text
+        assert "995 more" in text
+
+    def test_errors_list_capped_at_50_with_true_total_in_message(self, coach):
+        blocks = minimal_blocks(weeks=[])
+        blocks[0]["days"][0]["exercises"] = [
+            {"name": "", "tempo": "x" * 65} for _ in range(30)
+        ]
+        with pytest.raises(ConnectorError) as exc:
+            create_template(coach, title="", blocks=blocks, unit="stone")
+        errors = exc.value.errors
+        assert len(errors) == 51
+        assert errors[-1] == "... and 12 more problems"
+        assert "62" in exc.value.message
+
+
+class TestDuplicateTitleComparison:
+    @pytest.mark.parametrize(
+        ("existing", "new"),
+        [
+            ("\tStrength ", "strength"),
+            (" Strength ", "STRENGTH"),
+            ("É", "é"),
+            ("STRASSE", "straße"),
+        ],
+    )
+    def test_python_casefold_strip_comparison(self, coach, existing, new):
+        plan = Plan.objects.create(owner=coach, title=existing, is_template=True)
+        with pytest.raises(ConnectorError) as exc:
+            create_template(coach, title=new, blocks=minimal_blocks())
+        assert exc.value.code == "title_exists"
+        assert exc.value.details == {"template_id": plan.pk}
+
+    def test_lowest_pk_reported_when_several_match(self, coach):
+        first = Plan.objects.create(owner=coach, title="Dup", is_template=True)
+        Plan.objects.create(owner=coach, title="dup ", is_template=True)
+        with pytest.raises(ConnectorError) as exc:
+            create_template(coach, title="DUP", blocks=minimal_blocks())
+        assert exc.value.details == {"template_id": first.pk}
+
+
+class TestDayNumberCaps:
+    def test_constants_split(self):
+        assert tools.MAX_DAYS_PER_BLOCK == 14
+        assert tools.MAX_DAY_NUMBER == 99
+
+    def test_day_numbers_above_14_allowed(self, coach):
+        blocks = minimal_blocks()
+        blocks[0]["days"] = [
+            {"day_number": 15, "exercises": []},
+            {"day_number": 99, "exercises": []},
+        ]
+        result = create_template(coach, title="P", blocks=blocks)
+        got = get_template(coach, result["template_id"])
+        assert [d["day_number"] for d in got["blocks"][0]["days"]] == [15, 99]
+
+    def test_day_number_over_99_rejected_with_range_in_message(self, coach):
+        blocks = minimal_blocks()
+        blocks[0]["days"][0]["day_number"] = 100
+        assert "1 to 99" in joined(errors_of(coach, blocks=blocks))
+
+    def test_days_per_block_message(self, coach):
+        blocks = minimal_blocks()
+        blocks[0]["days"] = [{"day_number": n, "exercises": []} for n in range(1, 16)]
+        errors = errors_of(coach, blocks=blocks)
+        assert len(errors) == 1
+        assert "15 days" in errors[0]
+        assert "at most 14" in errors[0]
+
+
+class TestGetTemplateTruthfulWeekCount:
+    def _two_blocks(self, coach):
+        return create_template(coach, title="P", blocks=minimal_blocks() * 2)
+
+    def test_block_with_no_live_weeks_reports_zero(self, coach):
+        created = self._two_blocks(coach)
+        first = Mesocycle.objects.filter(plan_id=created["template_id"]).get(order=0)
+        for week in first.weeks.all():
+            week.soft_delete()
+        got = get_template(coach, created["template_id"])
+        assert [b["week_count"] for b in got["blocks"]] == [0, 2]
+        assert all(
+            ex["weeks"] == [] for d in got["blocks"][0]["days"] for ex in d["exercises"]
+        )
+        with pytest.raises(ConnectorError) as exc:
+            create_template(coach, title="Copy", blocks=got["blocks"])
+        assert exc.value.code == "invalid_input"
+        assert any(
+            e.startswith("Block 1") and "week_count" in e for e in exc.value.errors
+        )
+        assert not any(e.startswith("Block 2") for e in exc.value.errors)
+
+    def test_block_with_all_days_deleted(self, coach):
+        created = self._two_blocks(coach)
+        first = Mesocycle.objects.filter(plan_id=created["template_id"]).get(order=0)
+        for slot in first.session_slots.all():
+            slot.soft_delete()
+        got = get_template(coach, created["template_id"])
+        assert got["blocks"][0]["days"] == []
+        with pytest.raises(ConnectorError) as exc:
+            create_template(coach, title="Copy", blocks=got["blocks"])
+        assert exc.value.code == "invalid_input"
+        assert any(
+            e.startswith("Block 1") and "at least one day" in e
+            for e in exc.value.errors
+        )
