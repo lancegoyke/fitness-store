@@ -18,6 +18,8 @@ from django.http import HttpResponse
 from oauth2_provider.models import get_access_token_model
 from oauth2_provider.utils import parse_bearer_token
 
+from store_project.meso.models import ConnectorAuthorisation
+
 from .access import SCOPE
 from .access import canonical_resource
 from .access import connector_enabled
@@ -37,7 +39,9 @@ def authenticate_request(request):
     unexpired and carries the ``meso:templates`` scope; it was issued for this
     resource (its audience list contains our resource URL exactly; a token with
     no audience is refused, and a sub-path of ours does not count); it belongs
-    to a user, and that user is active and still on ``MESO_MCP_ALLOWED_EMAILS``.
+    to a user, and that user is active and still on ``MESO_MCP_ALLOWED_EMAILS``;
+    and a ``ConnectorAuthorisation`` for (its app, its user) is unrevoked and was
+    opened no later than the token was created.
     The allowlist is re-checked on every call, so removing an email stops that
     coach's live tokens at once. On success the validated token is left on
     ``request.meso_oauth_token``.
@@ -63,6 +67,14 @@ def authenticate_request(request):
     if not any(canonical_resource(r) for r in (token.resource or [])):
         return None
     if not user_is_allowed(token.user):
+        return None
+    live = ConnectorAuthorisation.objects.filter(
+        application_id=token.application_id,
+        user_id=token.user_id,
+        revoked_at__isnull=True,
+        valid_from__lte=token.created,
+    ).exists()
+    if not live:
         return None
     request.meso_oauth_token = token
     return token.user

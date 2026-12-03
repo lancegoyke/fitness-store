@@ -579,7 +579,10 @@ def test_a_reapproval_opens_a_new_window_and_stragglers_stay_dead(on, coach):
     revoke_via_page(coach, app)
     straggler = "straggler-" + "x" * 30
     reinsert_access_token(
-        coach, app, straggler, created=old_valid_from + timedelta(seconds=1)
+        coach,
+        app,
+        straggler,
+        created=authorisation().revoked_at - timedelta(milliseconds=1),
     )
     _, fresh = mint(coach, app=app)
     row = ConnectorAuthorisation.objects.get()

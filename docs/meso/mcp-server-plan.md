@@ -578,13 +578,22 @@ returns the `User` or `None`; `unauthorized_response(request)` is the 401 with
 `WWW-Authenticate: Bearer resource_metadata="<PRM url>", scope="meso:templates"`
 (plus `error="invalid_token"` when a bad token was presented).
 
-Housekeeping: `manage.py meso_prune_oauth [--dry-run]`, scheduled daily by
+Housekeeping: `manage.py meso_prune_oauth [--dry-run] [--force]` (a no-op while
+`MESO_MCP_ENABLED` is off unless `--force`; the scheduled task likewise), scheduled daily by
 migration `meso/0068_register_oauth_prune_schedule` (django-q2 `Schedule` row,
 no schema change). It deletes only DCR clients older than 24 hours that have no
-`ConnectorAuthorisation` row and no grant or token; selection and delete run in
+`ConnectorAuthorisation` row (revoked or not) and no grant or token; selection and delete run in
 one transaction with the candidate rows locked. `meso.ConnectorAuthorisation`
 (migration `0069_connector_authorisation`, unique per application and user) is
-written in the same transaction as an approved consent and removed by Revoke.
+written in the same transaction as an approved consent (the Application row is
+locked first) and is the source of truth for whether a connection is live: it has
+`valid_from` and a nullable `revoked_at`. Revoke sets `revoked_at` (the row
+stays) and deletes grants, refresh and access tokens. A token is honoured only
+if its row is unrevoked and the token was created at or after `valid_from`;
+`ConnectorValidator.save_bearer_token` re-checks that under a row lock for both
+grant types (and the refresh token for refreshes), so a revoke that lands
+mid-exchange stores nothing. Approving again after a revoke moves `valid_from`
+to now, so stragglers from the old connection stay dead.
 
 ### Items from the "unverified" list, resolved against the installed source (DOT 3.4.2)
 

@@ -89,9 +89,14 @@ def registration_rate_limited(request) -> bool:
     try:
         count = cache.incr(key)
     except ValueError:
-        # The counter expired between add() and incr(); seed it with this attempt.
-        cache.set(key, 1, timeout=3600)
-        count = 1
+        # The counter expired between add() and incr(). Re-seed with add() (never
+        # set(), which could overwrite a count a concurrent request just made) and
+        # try once more; if that lapses too, fail closed.
+        cache.add(key, 0, timeout=3600)
+        try:
+            count = cache.incr(key)
+        except ValueError:
+            return True
     return count > settings.MESO_MCP_DCR_PER_IP_PER_HOUR
 
 

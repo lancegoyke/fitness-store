@@ -13,7 +13,6 @@ from urllib.parse import urlsplit
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db import transaction
-from django.db.models import Q
 from django.http import Http404
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
@@ -72,6 +71,9 @@ def gated(view, *, csrf=False):
         return inner(request, *args, **kwargs)
 
     wrapper.csrf_exempt = True
+    # A disabled route must 404, not be 301-redirected to its slash twin first
+    # (CommonMiddleware runs before the view and would never reach the gate).
+    wrapper.should_append_slash = False
     return wrapper
 
 
@@ -245,6 +247,7 @@ class ConnectorAuthorisationView(AuthorizationView):
     """
 
     template_name = "meso/connector/authorize.html"
+    http_method_names = ["get", "post"]
 
     def dispatch(self, request, *args, **kwargs):
         if connector_enabled() and request.user.is_authenticated:
@@ -286,9 +289,15 @@ class ConnectorAuthorisationView(AuthorizationView):
         return None
 
     def _pin_resource(self, request):
+        # Whatever the method, a client never gets to skip the consent screen.
+        query = request.GET.copy()
+        query.pop("approval_prompt", None)
+        request.GET = query
+        body = request.POST.copy()
+        body.pop("approval_prompt", None)
+        request.POST = body
         if request.method == "GET":
             query = request.GET.copy()
-            query.pop("approval_prompt", None)
             for supplied in query.getlist("resource"):
                 if canonical_resource(supplied) is None:
                     return error_page(
@@ -333,8 +342,30 @@ class ConnectorAuthorisationView(AuthorizationView):
         return refused or super().get(request, *args, **kwargs)
 
     def post(self, request, *args, **kwargs):
+        """Approve (or cancel) inside one transaction that locks the client first.
+
+        Locking the ``Application`` row means a prune cannot delete the client
+        between the check and the grant and ``ConnectorAuthorisation`` writes
+        (both would otherwise fail on a foreign key, or leave a grant for a
+        client that is going away). A client that is already gone is a plain
+        error page.
+        """
         self._pin_resource(request)
-        return super().post(request, *args, **kwargs)
+        with transaction.atomic():
+            application = (
+                get_application_model()
+                .objects.select_for_update()
+                .filter(client_id=request.POST.get("client_id", ""))
+                .first()
+            )
+            if application is None:
+                return error_page(
+                    request,
+                    400,
+                    "invalid_request",
+                    "This application is no longer registered. Start again from Claude.",
+                )
+            return super().post(request, *args, **kwargs)
 
     def form_valid(self, form):
         """Record the authorisation in the same transaction as the code.
@@ -350,14 +381,26 @@ class ConnectorAuthorisationView(AuthorizationView):
                 application = get_application_model().objects.get(
                     client_id=form.cleaned_data["client_id"]
                 )
-                row, created = ConnectorAuthorisation.objects.get_or_create(
-                    application=application,
-                    user=self.request.user,
-                    defaults={"first_authorised_at": now, "last_authorised_at": now},
+                row, created = (
+                    ConnectorAuthorisation.objects.select_for_update().get_or_create(
+                        application=application,
+                        user=self.request.user,
+                        defaults={
+                            "first_authorised_at": now,
+                            "last_authorised_at": now,
+                            "valid_from": now,
+                        },
+                    )
                 )
                 if not created:
                     row.last_authorised_at = now
-                    row.save(update_fields=["last_authorised_at"])
+                    fields = ["last_authorised_at"]
+                    if row.revoked_at is not None:
+                        # A new connection: tokens from the old one stay dead.
+                        row.valid_from = now
+                        row.revoked_at = None
+                        fields += ["valid_from", "revoked_at"]
+                    row.save(update_fields=fields)
         return response
 
     def get_context_data(self, **kwargs):
@@ -371,47 +414,36 @@ class ConnectorAuthorisationView(AuthorizationView):
 
 
 def connected_apps_for(user):
-    """The apps ``user`` has authorised, one dict per app, newest activity first.
+    """The apps ``user`` has a live connection to, newest activity first.
 
-    An app is connected while the user holds a live refresh token or an
-    unexpired access token for it. ``first_authorised`` comes from
-    ``ConnectorAuthorisation`` (it survives token pruning); ``last_used`` is the
-    newest access token issued (every refresh mints one), the closest thing to
-    "last used" the library records: it does not stamp tokens when presented.
+    One row per unrevoked ``ConnectorAuthorisation``; ``first_authorised`` comes
+    from it (it survives token pruning). ``last_used`` is the newest access token
+    issued since the connection opened (every refresh mints one), the closest
+    thing to "last used" the library records: it does not stamp tokens when
+    presented.
     """
-    now = timezone.now()
-    Application = get_application_model()
     AccessToken = get_access_token_model()
-    apps = Application.objects.filter(
-        Q(refreshtoken__user=user, refreshtoken__revoked__isnull=True)
-        | Q(accesstoken__user=user, accesstoken__expires__gt=now)
-    ).distinct()
-    authorisations = {
-        a.application_id: a for a in ConnectorAuthorisation.objects.filter(user=user)
-    }
     rows = []
-    for app in apps:
-        access = list(
-            AccessToken.objects.filter(user=user, application=app).values_list(
-                "created", flat=True
-            )
-        )
-        record = authorisations.get(app.pk)
-        first = (
-            record.first_authorised_at if record else (min(access) if access else None)
-        )
-        last = (
-            max(access) if access else (record.last_authorised_at if record else None)
+    live = ConnectorAuthorisation.objects.filter(
+        user=user, revoked_at__isnull=True
+    ).select_related("application")
+    for record in live:
+        issued = list(
+            AccessToken.objects.filter(
+                user=user,
+                application=record.application,
+                created__gte=record.valid_from,
+            ).values_list("created", flat=True)
         )
         rows.append(
             {
-                "client_id": app.client_id,
-                "name": app.name or "Unnamed app",
-                "first_authorised": first,
-                "last_used": last,
+                "client_id": record.application.client_id,
+                "name": record.application.name or "Unnamed app",
+                "first_authorised": record.first_authorised_at,
+                "last_used": max(issued) if issued else record.last_authorised_at,
             }
         )
-    rows.sort(key=lambda r: r["last_used"] or r["first_authorised"], reverse=True)
+    rows.sort(key=lambda r: r["last_used"], reverse=True)
     return rows
 
 
@@ -431,24 +463,26 @@ class ConnectedAppRevokeView(LoginRequiredMixin, View):
 
     One transaction. Grants go first so a code exchange racing this revoke
     cannot issue tokens afterwards (``ConnectorValidator`` locks the grant);
-    then refresh tokens, access tokens, and the authorisation record.
+    then refresh tokens and access tokens. The authorisation row is kept with
+    ``revoked_at`` set (it is what ``authenticate_request`` and the validator
+    check, and what stops the prune sweep deleting the client).
     """
 
     def post(self, request, client_id):
         app = get_object_or_404(get_application_model(), client_id=client_id)
         mine = {"user": request.user, "application": app}
         with transaction.atomic():
-            known = (
-                get_grant_model().objects.filter(**mine).exists()
-                or get_refresh_token_model().objects.filter(**mine).exists()
-                or get_access_token_model().objects.filter(**mine).exists()
-                or ConnectorAuthorisation.objects.filter(**mine).exists()
+            record = (
+                ConnectorAuthorisation.objects.select_for_update()
+                .filter(revoked_at__isnull=True, **mine)
+                .first()
             )
-            if not known:
+            if record is None:
                 raise Http404("Not connected")
+            record.revoked_at = timezone.now()
+            record.save(update_fields=["revoked_at"])
             get_grant_model().objects.filter(**mine).delete()
             get_refresh_token_model().objects.filter(**mine).delete()
             get_access_token_model().objects.filter(**mine).delete()
-            ConnectorAuthorisation.objects.filter(**mine).delete()
         messages.success(request, f"Disconnected {app.name or 'the app'}.")
         return redirect(reverse("meso_connector:connected_apps"))
