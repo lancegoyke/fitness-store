@@ -843,6 +843,32 @@ class TestGetTemplate:
         b = create_template(coach, title="B", blocks=got["blocks"])
         assert get_template(coach, b["template_id"])["blocks"] == got["blocks"]
 
+    def test_omitted_values_read_back_explicit_and_recreate_identically(self, coach):
+        blocks = [
+            {
+                "week_count": 3,
+                "days": [
+                    {
+                        "day_number": 1,
+                        "exercises": [
+                            {"name": "Off or walk"},
+                            {"name": "Squat", "weeks": ["5 x 5", "", "3 x 3"]},
+                        ],
+                    }
+                ],
+            }
+        ]
+        a = create_template(coach, title="A", blocks=blocks)
+        got = get_template(coach, a["template_id"])
+        off, squat = got["blocks"][0]["days"][0]["exercises"]
+        assert off["weeks"] == [{"text": ""}] * 3
+        assert (off["tempo"], off["rest"], off["note"]) == ("", "", "")
+        assert squat["weeks"][1] == {"text": ""}
+        b = create_template(coach, title="B", blocks=got["blocks"])
+        again = get_template(coach, b["template_id"])
+        assert again["blocks"] == got["blocks"]
+        assert again["goal"] == got["goal"]
+
     def test_reads_only_live_structure(self, coach):
         created = create_template(coach, title="P", blocks=program_blocks())
         meso = Mesocycle.objects.get(plan_id=created["template_id"])
