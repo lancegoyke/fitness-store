@@ -238,6 +238,8 @@ jobs:
       # which needs a second connection that shares the database (not SQLite).
       # test_training_log_700 is #700's read of every counted set: the newest-log
       # subquery, the notes regex and the training-date order must hold on Postgres.
+      # test_past_date_756_postgres is #756's new log writes and reads: a row lock
+      # PostgreSQL refuses (nullable outer join) is invisible on SQLite.
       # Add a new Postgres-only file here in the same commit that creates it.
       - name: Run the PostgreSQL-only tests
         run: |
@@ -245,6 +247,7 @@ jobs:
             app/store_project/meso/tests/test_migration_0040_pending_triggers.py \
             app/store_project/meso/tests/test_parse_at_commit_postgres.py \
             app/store_project/meso/tests/test_settle_postgres.py \
+            app/store_project/meso/tests/test_past_date_756_postgres.py \
             app/store_project/analytics/tests/test_track_postgres.py \
             app/store_project/meso/tests/test_billing_webhook_postgres.py \
             app/store_project/meso/tests/test_double_submit_postgres.py \
