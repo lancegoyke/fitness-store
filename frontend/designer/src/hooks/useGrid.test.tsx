@@ -2296,3 +2296,156 @@ describe("workout date: stale answers, polls and `logged` (#756)", () => {
     await waitFor(() => expect(logDates(result)).toEqual({}));
   });
 });
+
+// #756 adversarial round 2: overlapping date requests and the server-confirmed
+// value a failure restores to.
+describe("workout date: one request at a time, restore to confirmed (#756)", () => {
+  const dated = (date: string | null, v = 10) =>
+    grid({ sync_v: v, days: [day({ session_log_dates: { "1": date } })] });
+  const logDates = (r: { current: ReturnType<typeof useGrid> }) => r.current.grid?.days[0]?.session_log_dates;
+  const deferred = () => {
+    let resolve!: (v: unknown) => void;
+    const promise = new Promise((r) => (resolve = r));
+    return { promise, resolve };
+  };
+  const ok = (date: string, v: number) =>
+    res({ ok: true, session_log: { session_id: 11, logged: true, date }, sync_v: v });
+  const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+  const bodies = () =>
+    (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.map((c) => JSON.parse((c[1] as RequestInit).body as string));
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  it("a corrected date queued behind a failing request wins: the row ends on the correction", async () => {
+    const { result } = setup(dated("2026-11-20"));
+    const a = deferred();
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => a.promise)
+      .mockResolvedValueOnce(ok("2026-11-18", 11)) as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "0026-11-18");
+    });
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+    });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1); // never two at once
+    await act(async () => {
+      a.resolve(res({ ok: false, message: "The workout date is too far in the past." }, false, 400));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(2));
+    await flush();
+    act(() => {
+      result.current.applyRemoteGrid(dated("2026-11-18", 11));
+    });
+    expect(logDates(result)).toEqual({ "1": "2026-11-18" });
+    expect(result.current.saveError).toBe("The workout date is too far in the past.");
+    expect(bodies()).toEqual([{ date: "0026-11-18" }, { date: "2026-11-18" }]);
+  });
+
+  it("a failure restores the date the server holds (delivered by a poll), not a stale snapshot", async () => {
+    const { result } = setup(dated("2026-11-20"));
+    const a = deferred();
+    globalThis.fetch = vi.fn(() => a.promise) as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+    });
+    act(() => {
+      result.current.applyRemoteGrid(dated("2026-11-19", 11)); // another session of the app saved 11-19
+    });
+    await act(async () => {
+      a.resolve(res({ ok: false, message: "nope" }, false, 400));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(logDates(result)).toEqual({ "1": "2026-11-19" });
+    expect(result.current.saveError).toBe("nope");
+  });
+
+  it("a second call during flight sends exactly one more request, with the latest value", async () => {
+    const { result } = setup(dated("2026-11-20"));
+    const a = deferred();
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => a.promise)
+      .mockResolvedValueOnce(ok("2026-11-16", 12)) as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+      result.current.setWorkoutDate(11, "2026-11-17");
+      result.current.setWorkoutDate(11, "2026-11-16");
+    });
+    expect(logDates(result)).toEqual({ "1": "2026-11-16" }); // optimistic: the latest
+    await act(async () => {
+      a.resolve(ok("2026-11-18", 11));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(2));
+    await flush();
+    expect(bodies()).toEqual([{ date: "2026-11-18" }, { date: "2026-11-16" }]);
+    expect(logDates(result)).toEqual({ "1": "2026-11-16" });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("exposes the session as pending only while its request is in flight", async () => {
+    const { result } = setup(dated("2026-11-20"));
+    const a = deferred();
+    globalThis.fetch = vi.fn(() => a.promise) as unknown as typeof fetch;
+    expect(result.current.pendingWorkoutDates.has(11)).toBe(false);
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+    });
+    expect(result.current.pendingWorkoutDates.has(11)).toBe(true);
+    await act(async () => {
+      a.resolve(ok("2026-11-18", 11));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(result.current.pendingWorkoutDates.has(11)).toBe(false);
+  });
+
+  const Harness = ({ initialGrid }: { initialGrid: MesoGrid }) => {
+    const g = useGrid({ planId: 7, csrf: "tok", initialGrid });
+    return (
+      <MesoTable
+        grid={g.grid}
+        busy={g.busy}
+        onPatchCell={vi.fn()}
+        onWriteCellLine={vi.fn()}
+        onPatchRowColumns={vi.fn()}
+        onRenameExercise={vi.fn()}
+        onRenameDay={vi.fn()}
+        onAddExercise={vi.fn()}
+        onRemoveExercise={vi.fn()}
+        onAddDay={vi.fn()}
+        onRemoveDay={vi.fn()}
+        onAddWeek={vi.fn()}
+        onRemoveWeek={vi.fn()}
+        onSkipCell={vi.fn()}
+        onFillAcrossWeeks={vi.fn()}
+        onAddExerciseThisWeek={vi.fn()}
+        onSetWorkoutDate={g.setWorkoutDate}
+        pendingWorkoutDates={g.pendingWorkoutDates}
+      />
+    );
+  };
+
+  it.each([
+    ["success", () => ok("2026-11-18", 11)],
+    ["failure", () => res({ ok: false, message: "nope" }, false, 400)],
+  ])("the input is disabled while its request is pending, and re-enabled after %s", async (_name, answer) => {
+    const a = deferred();
+    globalThis.fetch = vi.fn(() => a.promise) as unknown as typeof fetch;
+    render(<Harness initialGrid={dated("2026-11-20")} />);
+    const input = screen.getByTestId("workout-date-11") as HTMLInputElement;
+    expect(input).not.toBeDisabled();
+    fireEvent.change(input, { target: { value: "2026-11-18" } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(screen.getByTestId("workout-date-11")).toBeDisabled());
+    await act(async () => {
+      a.resolve(answer());
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await waitFor(() => expect(screen.getByTestId("workout-date-11")).not.toBeDisabled());
+  });
+});
