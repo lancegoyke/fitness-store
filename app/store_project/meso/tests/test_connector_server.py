@@ -1223,6 +1223,13 @@ def test_summary_totals_line_follows_the_title_and_goal(coach):
     assert plain.splitlines()[1].startswith("1 block, 1 day")
 
 
+def test_a_cell_with_only_a_sub_line_counts_as_having_text(coach):
+    blocks = block_with(weeks=[{"text": "", "lines": ["3 x 5"]}, ""])
+    result = tools.create_template(coach, title="Sub", blocks=blocks, dry_run=True)
+    assert result["counts"]["cells_with_text"] == 1
+    assert "1 cell with text" in result["summary_text"].splitlines()[1]
+
+
 def test_summary_totals_line_plurals_and_weeks_per_block(coach):
     blocks = [
         {
