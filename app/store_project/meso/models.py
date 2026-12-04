@@ -3596,3 +3596,46 @@ class PlanAction(models.Model):
 
     def __str__(self):
         return f"{self.plan_id} · {self.stack} #{self.seq} · {self.label}"
+
+
+class ConnectorAuthorisation(models.Model):
+    """A coach approved an OAuth client for the MCP connector (#754).
+
+    Written in the same transaction as the consent that issues the code. It
+    outlives the tokens (which are pruned), so the Connected apps page keeps its
+    "first authorised" date and the prune sweep can tell a client someone really
+    authorised from one that never got past registration.
+
+    It is also the source of truth for whether a connection is live. A token is
+    honoured only while the row for (its application, its user) has
+    ``revoked_at`` null and the token was created at or after ``valid_from``.
+    Revoking sets ``revoked_at`` (the row stays); approving again opens a new
+    window by moving ``valid_from`` to now, so a token a lost race left behind
+    from before stays dead.
+    """
+
+    application = models.ForeignKey(
+        "oauth2_provider.Application",
+        on_delete=models.CASCADE,
+        related_name="meso_authorisations",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="meso_connector_authorisations",
+    )
+    first_authorised_at = models.DateTimeField(default=timezone.now)
+    last_authorised_at = models.DateTimeField(default=timezone.now)
+    valid_from = models.DateTimeField(default=timezone.now)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["application", "user"],
+                name="unique_connector_authorisation",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.user_id} -> app {self.application_id}"

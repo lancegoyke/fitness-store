@@ -24,6 +24,15 @@ def remind_expiring_invites():
     call_command("meso_remind_expiring_invites")
 
 
+def prune_oauth():
+    """Prune MCP connector OAuth tokens and stale clients (``meso_prune_oauth``)."""
+    from store_project.meso.connector.oauth.access import connector_enabled
+
+    if not connector_enabled():
+        return
+    call_command("meso_prune_oauth")
+
+
 def agent_margin_alert():
     """Email the owner about paying coaches over the agent margin threshold.
 

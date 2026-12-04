@@ -1,0 +1,16 @@
+{% extends "meso/_meso_base.html" %}
+
+{% block title %}Connect an app · Meso{% endblock %}
+
+{% block content %}
+  <div class="meso-page">
+    <div class="meso-pagehead">
+      <div>
+        <p class="meso-eyebrow">Connect an app</p>
+        <h1 class="meso-h1">Not enabled for your account yet</h1>
+        <p class="meso-sub">Connecting Meso to Claude is not enabled for your account yet. Nothing was shared and no access was granted. We'll open it up to more coaches soon.</p>
+      </div>
+    </div>
+    <p><a class="meso-btn meso-btn--ghost" href="{% url 'meso:roster' %}">Back to Meso</a></p>
+  </div>
+{% endblock %}

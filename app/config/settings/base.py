@@ -117,6 +117,7 @@ INSTALLED_APPS = [
     "django_ses",
     "embed_video",
     "markdownx",
+    "oauth2_provider",
     # Local
     "store_project.admin_honeypot",
     "store_project.cardio.apps.CardioConfig",
@@ -407,6 +408,112 @@ MESO_DEMO_VIDEO_POSTER_URL = os.environ.get("MESO_DEMO_VIDEO_POSTER_URL", "")
 # fails at the line that made it; off in production so analytics can never
 # fail a user's request.
 ANALYTICS_STRICT_EVENT_NAMES = bool(DEBUG)
+
+# Meso MCP connector: OAuth 2.1 authorization server (#754)
+# ------------------------------------------------------------------------------
+# A coach adds `<site>/meso/mcp` as a custom connector in claude.ai; Claude signs
+# in through django-oauth-toolkit (`store_project.meso.connector.oauth`). See
+# docs/meso/mcp-server-plan.md ("Connector (MCP) settings").
+#
+# Master switch. Off (the default) every URL this feature adds answers 404 and
+# `authenticate_request` returns None; nothing else on the site changes.
+MESO_MCP_ENABLED = os.environ.get("MESO_MCP_ENABLED", "false").lower() in (
+    "1",
+    "true",
+    "yes",
+)
+# Rollout allowlist: comma-separated account emails; the single value `*` means
+# everyone. Empty = nobody. Checked before consent and on every MCP request.
+MESO_MCP_ALLOWED_EMAILS = [
+    email.strip().lower()
+    for email in os.environ.get("MESO_MCP_ALLOWED_EMAILS", "").split(",")
+    if email.strip()
+]
+# The public origin the OAuth issuer, metadata documents and the MCP resource
+# identifier (`<origin>/meso/mcp`) are built from. Explicit on purpose: behind a
+# tunnel or proxy the request's Host/scheme can't be trusted to be the public
+# one. Must be https in production, no path, no trailing slash.
+MESO_MCP_PUBLIC_URL = (
+    os.environ.get("MESO_MCP_PUBLIC_URL") or DOMAIN_URL.rstrip("/")
+).rstrip("/")
+# Anonymous Dynamic Client Registration budget, per client IP per rolling hour.
+MESO_MCP_DCR_PER_IP_PER_HOUR = int(os.environ.get("MESO_MCP_DCR_PER_IP_PER_HOUR", "30"))
+# MCP tools/call budget per user per minute (fixed window, cache-counted).
+MESO_MCP_CALLS_PER_MINUTE = int(os.environ.get("MESO_MCP_CALLS_PER_MINUTE", "60"))
+# Logging. Python's root logger has no handler here, so an INFO record from a
+# logger nobody configured is dropped. The MCP endpoint writes one INFO line per
+# tool call (ids, tool, outcome, duration; no program content) on
+# `meso.connector`; this makes sure it reaches stdout. No other logger changes.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "console": {"format": "%(asctime)s %(name)-12s %(levelname)-8s %(message)s"},
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "console"},
+    },
+    "loggers": {
+        "meso.connector": {
+            "level": "INFO",
+            "handlers": ["console"],
+            "propagate": False,
+        },
+    },
+}
+# Swappable-model settings the library reads with getattr defaults; defined so
+# Django can resolve `oauth2_provider.Application` as a swappable FK target
+# (meso.ConnectorAuthorisation).
+OAUTH2_PROVIDER_APPLICATION_MODEL = "oauth2_provider.Application"
+
+OAUTH2_PROVIDER = {
+    # One scope; tokens are audience-bound to `<MESO_MCP_PUBLIC_URL>/meso/mcp`.
+    "SCOPES": {
+        "meso:templates": (
+            "Create and read templates in your Meso library "
+            "(no access to athletes or their training data)"
+        ),
+    },
+    "DEFAULT_SCOPES": ["meso:templates"],
+    # Authorization code + PKCE (S256 only), public clients.
+    "PKCE_REQUIRED": True,
+    "COMPLIANT_BCP_RFC9700_PKCE_METHOD": True,
+    "COMPLIANT_BCP_RFC9700_PKCE_REQUIRED": True,
+    "COMPLIANT_BCP_RFC9700_IMPLICIT_GRANT": True,
+    "COMPLIANT_BCP_RFC9700_PASSWORD_GRANT": True,
+    "COMPLIANT_BCP_RFC9700_TOKEN_STORAGE": True,
+    "ALLOWED_REDIRECT_URI_SCHEMES": ["https", "http"],
+    "ALLOW_LOCALHOST_LOOPBACK": True,
+    "REQUEST_APPROVAL_PROMPT": "force",
+    "AUTHORIZATION_CODE_EXPIRE_SECONDS": 60,
+    # Access token 1 hour; refresh token rotates and dies 90 days after the
+    # access token it is paired with expires (idle expiry, slides on refresh).
+    "ACCESS_TOKEN_EXPIRE_SECONDS": 3600,
+    "REFRESH_TOKEN_EXPIRE_SECONDS": 90 * 24 * 3600,
+    "ROTATE_REFRESH_TOKEN": True,
+    "REFRESH_TOKEN_GRACE_PERIOD_SECONDS": 0,
+    # Metadata (RFC 8414 / 9728): the issuer is the explicit public origin.
+    "OIDC_ISS_ENDPOINT": MESO_MCP_PUBLIC_URL,
+    "OAUTH2_RESPONSE_TYPES_SUPPORTED": ["code"],
+    "OAUTH2_GRANT_TYPES_SUPPORTED": ["authorization_code", "refresh_token"],
+    "OAUTH2_TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED": ["none"],
+    "OAUTH2_PROTECTED_RESOURCE_NAME": "Meso templates",
+    # Dynamic Client Registration: anonymous, but the view in
+    # `meso.connector.oauth.views` restricts redirect URIs and rate-limits it.
+    "DCR_ENABLED": True,
+    "DCR_REGISTRATION_PERMISSION_CLASSES": (
+        "oauth2_provider.dcr.AllowAllDCRPermission",
+    ),
+    "DCR_REGISTRATION_TOKEN_EXPIRE_SECONDS": 24 * 3600,
+    # Client ID Metadata Documents are deferred: DCR covers claude.ai and
+    # Claude Code, and CIMD would let an anonymous /token/ request trigger an
+    # outbound fetch and persist a client row.
+    "CIMD_ENABLED": False,
+    # Refuses a token for an authorization code whose grant was revoked.
+    "OAUTH2_VALIDATOR_CLASS": (
+        "store_project.meso.connector.oauth.validators.ConnectorValidator"
+    ),
+}
 
 # Cloudflare Turnstile (contact form bot protection)
 # ------------------------------------------------------------------------------
