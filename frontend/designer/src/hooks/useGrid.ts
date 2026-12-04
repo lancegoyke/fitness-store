@@ -477,14 +477,15 @@ export function useGrid(options: UseGridOptions) {
   // without it: a null date means no log); the log-date endpoint always keeps
   // the entry. An answer older than the newest one recorded for the session, or
   // than a grid already applied, is dropped: it would put back a stale date.
-  const adoptSessionLog = useCallback((data: Record<string, any> | null, fromLineWrite: boolean) => {
+  // Returns false only when it dropped a stale answer.
+  const adoptSessionLog = useCallback((data: Record<string, any> | null, fromLineWrite: boolean): boolean => {
     const sl = data?.session_log as SessionLogState | undefined;
-    if (!sl || typeof sl.session_id !== "number") return;
+    if (!sl || typeof sl.session_id !== "number") return true;
     const v = data?.sync_v;
     if (typeof v === "number") {
       const cur = logDateVRef.current.get(sl.session_id);
-      if (cur !== undefined && v < cur) return;
-      if (appliedVRef.current !== undefined && v < appliedVRef.current) return;
+      if (cur !== undefined && v < cur) return false;
+      if (appliedVRef.current !== undefined && v < appliedVRef.current) return false;
       logDateVRef.current.set(sl.session_id, v);
     }
     const date: string | null = typeof sl.date === "string" ? sl.date : null;
@@ -492,6 +493,7 @@ export function useGrid(options: UseGridOptions) {
     const next = fromLineWrite && !logged ? undefined : date;
     confirmedDateRef.current.set(sl.session_id, next);
     setGrid((prev) => (prev ? withSessionLogDate(prev, sl.session_id, next) : prev));
+    return true;
   }, []);
 
   // Per-cell UI (notices, refusal drafts, retry marks), keyed by cellUiKey.
@@ -620,6 +622,8 @@ export function useGrid(options: UseGridOptions) {
             if ((logDateVRef.current.get(sid) ?? -1) > gv) continue; // an older grid than an adopted answer
             const fd = fetchedDay.session_log_dates;
             confirmedDateRef.current.set(sid, fd && wk in fd ? fd[wk] : undefined);
+            // Its stamp too, held back or not: an older answer must not outrank it.
+            if (v !== undefined && v > (logDateVRef.current.get(sid) ?? -1)) logDateVRef.current.set(sid, v);
           }
           const localDay = prev?.days.find((d) => d.session_slot_id === fetchedDay.session_slot_id);
           if (localDay) {
@@ -1091,6 +1095,7 @@ export function useGrid(options: UseGridOptions) {
         let sending = date;
         for (;;) {
           let failed = false;
+          let dropped = false; // answered, but stale: the confirmed date stands
           try {
             const result = await apiPostResult(
               `/meso/api/plan/${planId}/session/${sessionId}/log-date/`,
@@ -1100,7 +1105,7 @@ export function useGrid(options: UseGridOptions) {
             const data =
               result.data && typeof result.data === "object" ? (result.data as Record<string, any>) : null;
             if (result.ok && data) {
-              adoptSessionLog(data, false);
+              dropped = !adoptSessionLog(data, false);
             } else {
               failed = true;
               console.error("Workout date change failed", result.status);
@@ -1117,7 +1122,7 @@ export function useGrid(options: UseGridOptions) {
             sending = queued;
             continue;
           }
-          if (failed || queued !== undefined) {
+          if (failed || dropped || queued !== undefined) {
             setGrid((prev) => (prev ? withSessionLogDate(prev, sessionId, confirmed) : prev));
           }
           break;
