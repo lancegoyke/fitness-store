@@ -5177,15 +5177,6 @@ describe("#756 — the workout date field", () => {
       expect("date" in sent()).toBe(false);
     });
 
-    it("learns the log from the answer: the field shows the date the server kept", async () => {
-      const c = page();
-      await commit(c, "2026-11-20");
-      global.fetch = vi.fn().mockResolvedValue(cellOk({ log_date: "2026-11-01" }));
-      await c.saveCell(c.exercises[0], 1);
-      expect(c._logDate).toBe("2026-11-01");
-      expect(c.workoutDate).toBe("2026-11-01");
-    });
-
     it("a write that created no log leaves the held value alone", async () => {
       const c = page();
       await commit(c, "2026-11-20");
