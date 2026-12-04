@@ -583,6 +583,48 @@ class TestCoachLogDate:
         assert resp.json()["message"] == "This program is archived."
         assert the_log(s.session, s.athlete).date == timezone.localdate()
 
+    def test_a_plan_archived_while_the_request_waited_for_the_lock_is_refused(
+        self, client
+    ):
+        """The pre-lock checks passed; the plan was archived before the lock was won."""
+        s = seed()
+        client.force_login(s.coach)
+        coach_set(client, s)
+
+        def archive_after_first_gate(plan):
+            Plan.objects.filter(pk=plan.pk).update(status=Plan.Status.ARCHIVED)
+            return True
+
+        with mock.patch(
+            "store_project.meso.views.billing_access.can_edit_plan",
+            side_effect=archive_after_first_gate,
+        ):
+            resp = post_date(client, date_url(s), iso(days_ago(3)))
+        assert resp.status_code == 409
+        assert resp.json()["message"] == "This program is archived."
+        assert the_log(s.session, s.athlete).date == timezone.localdate()
+
+    def test_a_relationship_ended_while_the_request_waited_is_refused(self, client):
+        s = seed()
+        client.force_login(s.coach)
+        coach_set(client, s)
+        from store_project.meso.models import CoachAthlete
+
+        def end_after_first_gate(plan):
+            CoachAthlete.objects.filter(pk=plan.relationship_id).update(
+                status=CoachAthlete.Status.ENDED
+            )
+            return True
+
+        with mock.patch(
+            "store_project.meso.views.billing_access.can_edit_plan",
+            side_effect=end_after_first_gate,
+        ):
+            resp = post_date(client, date_url(s), iso(days_ago(3)))
+        assert resp.status_code == 403
+        assert isinstance(resp.json()["message"], str)
+        assert the_log(s.session, s.athlete).date == timezone.localdate()
+
     def test_an_over_limit_plan_is_refused_like_other_coach_writes(self, client):
         s = seed()
         client.force_login(s.coach)

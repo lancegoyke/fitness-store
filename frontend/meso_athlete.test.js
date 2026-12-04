@@ -5095,7 +5095,7 @@ describe("#756 — the workout date field", () => {
     const c = makeLogger({ cellUrl: CELL_URL, ...overrides });
     c.dateMax = "2026-12-04";
     c.workoutDate = "2026-12-04";
-    c._dateShown = "2026-12-04";
+    c._dateCommitted = "2026-12-04";
     c.exercises = [{ id: 1, coach_lines: [], sub_lines: [{ line: 1, text: "225 x 5", savedText: "" }] }];
     return c;
   }
@@ -5130,7 +5130,7 @@ describe("#756 — the workout date field", () => {
       const c = boot({ date: "2026-11-20" });
       expect(c.workoutDate).toBe("2026-11-20");
       expect(c._logDate).toBe("2026-11-20");
-      expect(c._dateTouched).toBe(false);
+      expect(c._datePending()).toBe(false);
     });
 
     it("defaults to the browser's local today, which is also the max, with no log", () => {
@@ -5159,7 +5159,7 @@ describe("#756 — the workout date field", () => {
       expect(c.readQueue()[0].body.date).toBe("2026-11-20"); // written ahead at the blur
       await run;
       expect(c.readQueue()[0].body.date).toBe("2026-11-20");
-      c._dateShown = "2026-12-01"; // the field moves on before the replay
+      c._dateCommitted = "2026-12-01"; // the field moves on before the replay
       c.workoutDate = "2026-12-01";
       global.fetch = vi.fn().mockResolvedValue(cellOk());
       await c.flushQueue();
@@ -5230,7 +5230,7 @@ describe("#756 — the workout date field", () => {
       const c = page();
       c._logDate = "2026-11-20";
       c.workoutDate = "2026-11-20";
-      c._dateShown = "2026-11-20";
+      c._dateCommitted = "2026-11-20";
       vi.setSystemTime(new Date(2026, 11, 5, 8));
       global.fetch = vi.fn().mockResolvedValue(cellOk({ log_date: "2026-11-20" }));
       await c.saveCell(c.exercises[0], 1);
@@ -5244,7 +5244,7 @@ describe("#756 — the workout date field", () => {
       global.fetch = vi.fn();
       await commit(c, "2026-11-20");
       expect(global.fetch).not.toHaveBeenCalled();
-      expect(c._dateTouched).toBe(true);
+      expect(c._datePending()).toBe(true);
       expect(c.workoutDate).toBe("2026-11-20");
     });
 
@@ -5272,7 +5272,7 @@ describe("#756 — the workout date field", () => {
       await commit(c, "2026-11-20");
       expect(c.dateError).toBe("Check the year in the workout date.");
       expect(c.workoutDate).toBe("2026-12-04");
-      expect(c._dateTouched).toBe(false);
+      expect(c._datePending()).toBe(false);
       expect(c._logDate).toBe("2026-12-04");
     });
 
@@ -5282,7 +5282,7 @@ describe("#756 — the workout date field", () => {
       global.fetch = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
       await commit(c, "2026-11-20");
       expect(c.workoutDate).toBe("2026-11-20");
-      expect(c._dateTouched).toBe(true);
+      expect(c._datePending()).toBe(true);
       global.fetch = vi.fn().mockResolvedValue(res({ body: logBody("done") }));
       await c.finish();
       expect(sent()).toEqual({ status: "done", date: "2026-11-20" });
@@ -5384,7 +5384,7 @@ describe("#756 — the workout date field", () => {
         expect(global.fetch).not.toHaveBeenCalled();
         expect(c.dateError).toBe(message);
         expect(c.workoutDate).toBe("2026-12-04");
-        expect(c._dateTouched).toBe(false);
+        expect(c._datePending()).toBe(false);
       }
     });
 
@@ -5413,7 +5413,7 @@ describe("#756 — the workout date field", () => {
       const c = page();
       c._logDate = "2026-11-20";
       c.workoutDate = "2026-11-20";
-      c._dateShown = "2026-11-20";
+      c._dateCommitted = "2026-11-20";
       global.fetch = vi.fn().mockResolvedValue(res({ body: logBody("done") }));
       await c.finish();
       expect(sent()).toEqual({ status: "done" });
@@ -5491,7 +5491,7 @@ describe("#756 review round 1 — the date's un-stored choice (D, E, F)", () => 
     const c = makeLogger({ cellUrl: CELL_URL, ...overrides });
     c.dateMax = "2026-12-04";
     c.workoutDate = "2026-12-04";
-    c._dateShown = "2026-12-04";
+    c._dateCommitted = "2026-12-04";
     c.exercises = [{ id: 1, coach_lines: [], sub_lines: [{ line: 1, text: "225 x 5", savedText: "" }] }];
     return c;
   }
@@ -5502,7 +5502,7 @@ describe("#756 review round 1 — the date's un-stored choice (D, E, F)", () => 
       c._logDate = "2026-12-04";
       global.fetch = vi.fn().mockResolvedValue(dateOk("2026-11-20"));
       await commit(c, "2026-11-20");
-      expect(c._dateTouched).toBe(false);
+      expect(c._datePending()).toBe(false);
       // the coach sets another date; the next poll answer carries it
       c.applySync({ sync_v: 20, status: "pending", date: "2026-11-01", exercises: [] });
       expect(c.workoutDate).toBe("2026-11-01");
@@ -5518,25 +5518,25 @@ describe("#756 review round 1 — the date's un-stored choice (D, E, F)", () => 
       global.fetch = vi.fn().mockReturnValue(new Promise((r) => (release = () => r(dateOk("2026-11-20")))));
       const run = commit(c, "2026-11-20");
       await vi.advanceTimersByTimeAsync(0);
-      expect(c._dateTouched).toBe(true); // in flight
+      expect(c._datePending()).toBe(true); // in flight
       c.applySync({ sync_v: 20, status: "pending", date: "2026-11-01", exercises: [] });
       expect(c.workoutDate).toBe("2026-11-20"); // the poll leaves it alone
       release();
       await run;
-      expect(c._dateTouched).toBe(false);
+      expect(c._datePending()).toBe(false);
 
       const d = page();
       d._logDate = "2026-12-04";
       global.fetch = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
       await commit(d, "2026-11-20");
-      expect(d._dateTouched).toBe(true); // not stored
+      expect(d._datePending()).toBe(true); // not stored
     });
 
     it("stays set while no log exists (held)", async () => {
       const c = page();
       global.fetch = vi.fn();
       await commit(c, "2026-11-20");
-      expect(c._dateTouched).toBe(true);
+      expect(c._datePending()).toBe(true);
     });
   });
 
@@ -5602,7 +5602,7 @@ describe("#756 review round 1 — the date's un-stored choice (D, E, F)", () => 
       expect(sent(1)).toEqual({ date: "2026-11-12", date_only: true });
       expect(c.workoutDate).toBe("2026-11-12");
       expect(c._logDate).toBe("2026-11-12");
-      expect(c._dateTouched).toBe(false);
+      expect(c._datePending()).toBe(false);
     });
 
     it("the field never flashes the server's X while Y is being sent", async () => {
@@ -5633,7 +5633,7 @@ describe("#756 review round 1 — the date's un-stored choice (D, E, F)", () => 
       await c.dateBlur();
       expect(c.workoutDate).toBe("2026-11-10");
       expect(c.dateError).toBe("Check the year in the workout date.");
-      expect(c._dateTouched).toBe(false);
+      expect(c._datePending()).toBe(false);
     });
 
     it("when the answer's date equals the choice, nothing more is sent and the choice counts as stored", async () => {
@@ -5643,7 +5643,7 @@ describe("#756 review round 1 — the date's un-stored choice (D, E, F)", () => 
       await c.saveCell(c.exercises[0], 1);
       await c.dateBlur();
       expect(global.fetch).toHaveBeenCalledTimes(1);
-      expect(c._dateTouched).toBe(false);
+      expect(c._datePending()).toBe(false);
       expect(c.workoutDate).toBe("2026-11-12");
     });
 
@@ -5654,6 +5654,191 @@ describe("#756 review round 1 — the date's un-stored choice (D, E, F)", () => 
       expect(global.fetch).toHaveBeenCalledTimes(1);
       expect(c.workoutDate).toBe("2026-11-01");
     });
+  });
+});
+
+describe("#756 review round 2 — one invariant for the workout date", () => {
+  const sent = (i = 0) => JSON.parse(global.fetch.mock.calls[i][1].body);
+  const dateOk = (date, extra = {}) =>
+    res({ body: { ...logBody("pending"), log: { id: 1, status: "pending", date, notes: "" }, sync_v: 9, ...extra } });
+  const netFail = () => new TypeError("Failed to fetch");
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(new Date(2026, 11, 4, 12));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function page() {
+    const c = makeLogger({ cellUrl: CELL_URL });
+    c.dateMax = "2026-12-04";
+    c.workoutDate = "2026-12-04";
+    c._logDate = "2026-12-04";
+    c._dateCommitted = "2026-12-04";
+    return c;
+  }
+  const choose = (c, value) => {
+    c.workoutDate = value;
+    c.dateChanged();
+    return c.dateBlur();
+  };
+
+  it("(a) log Dec 4; choose Nov 10 (response delayed), choose Nov 12 while it is pending, Nov 10's success arrives: exactly one more post, for Nov 12; if it fails, Finish sends Nov 12, never Nov 10; the field says Nov 12 throughout", async () => {
+    const c = page();
+    let answerA;
+    global.fetch = vi
+      .fn()
+      .mockReturnValueOnce(new Promise((r) => (answerA = () => r(dateOk("2026-11-10")))))
+      .mockRejectedValueOnce(netFail())
+      .mockResolvedValue(res({ body: { ...logBody("done"), log: { id: 1, status: "done", date: "2026-11-12", notes: "" } } }));
+    const first = choose(c, "2026-11-10");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    const second = choose(c, "2026-11-12");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(global.fetch).toHaveBeenCalledTimes(1); // never two in flight
+    expect(c.workoutDate).toBe("2026-11-12");
+    answerA();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(c.workoutDate).toBe("2026-11-12"); // A's answer does not pull it back
+    await Promise.all([first, second]);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(sent(1)).toEqual({ date: "2026-11-12", date_only: true });
+    expect(c.workoutDate).toBe("2026-11-12"); // the second one failed on the network
+    await c.finish();
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+    expect(sent(2)).toEqual({ status: "done", date: "2026-11-12" });
+  });
+
+  it("(a2) three quick choices while one is in flight: only the last is sent afterwards", async () => {
+    const c = page();
+    let answerA;
+    global.fetch = vi
+      .fn()
+      .mockReturnValueOnce(new Promise((r) => (answerA = () => r(dateOk("2026-11-10")))))
+      .mockResolvedValue(dateOk("2026-11-14"));
+    const runs = [choose(c, "2026-11-10")];
+    await vi.advanceTimersByTimeAsync(0);
+    runs.push(choose(c, "2026-11-12"), choose(c, "2026-11-13"), choose(c, "2026-11-14"));
+    answerA();
+    await Promise.all(runs);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    expect(sent(1)).toEqual({ date: "2026-11-14", date_only: true });
+    expect(c.workoutDate).toBe("2026-11-14");
+  });
+
+  it("(b) log Dec 4; offline choose Nov 20 and blur (fails); Finish posts Nov 20 and succeeds; the coach moves it to Nov 21 and a poll lands: the field shows Nov 21 and a later Finish sends no date", async () => {
+    const c = page();
+    global.fetch = vi.fn().mockRejectedValue(netFail());
+    await choose(c, "2026-11-20");
+    expect(c.workoutDate).toBe("2026-11-20");
+    global.fetch = vi
+      .fn()
+      .mockResolvedValue(res({ body: { ...logBody("done"), log: { id: 1, status: "done", date: "2026-11-20", notes: "" }, sync_v: 12 } }));
+    await c.finish();
+    expect(sent()).toEqual({ status: "done", date: "2026-11-20" });
+    c.applySync({ sync_v: 20, status: "done", date: "2026-11-21", exercises: [] });
+    expect(c.workoutDate).toBe("2026-11-21");
+    global.fetch = vi.fn().mockResolvedValue(res({ body: logBody("done") }));
+    await c.finish();
+    expect(sent()).toEqual({ status: "done" });
+  });
+
+  it("a queued log post replayed later reconciles the field from its answer", async () => {
+    const c = page();
+    c.writeQueue([{ url: LOG_URL, id: "q1", body: { status: "done", date: "2026-11-20" } }]);
+    c._dateCommitted = "2026-11-20";
+    c.workoutDate = "2026-11-20";
+    global.fetch = vi
+      .fn()
+      .mockResolvedValue(res({ body: { ...logBody("done"), log: { id: 1, status: "done", date: "2026-11-20", notes: "" }, sync_v: 12 } }));
+    await c.flushQueue();
+    c.applySync({ sync_v: 20, status: "done", date: "2026-11-21", exercises: [] });
+    expect(c.workoutDate).toBe("2026-11-21");
+  });
+
+  describe("every interleaving settles", () => {
+    // A tiny deterministic generator, so a failing seed can be replayed.
+    const rng = (seed) => {
+      let s = seed >>> 0;
+      return () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296;
+    };
+    const DATES = ["2026-11-10", "2026-11-12", "2026-11-20", "2026-11-21", "2026-12-01"];
+
+    // Ops: choose a date + blur, answer the oldest request ok, fail it on the
+    // network, a poll after the coach set a date, press Finish. A fake server
+    // applies a request when its answer is delivered.
+    it("after random sequences of {choose, answer ok, network fail, coach poll, Finish}, the field is the server's date, or a pending choice is shown and the next Finish sends it", async () => {
+      for (let seed = 1; seed <= 120; seed++) {
+        const next = rng(seed);
+        const pick = (list) => list[Math.floor(next() * list.length)];
+        const server = { date: "2026-12-04", v: 10 };
+        const waiting = [];
+        const runs = [];
+        const c = page();
+        const body = (done) => ({
+          ...logBody(done ? "done" : "pending"),
+          log: { id: 1, status: done ? "done" : "pending", date: server.date, notes: "" },
+          sync_v: server.v,
+        });
+        global.fetch = vi.fn((url, opts) => {
+          const payload = JSON.parse(opts.body);
+          return new Promise((resolve, reject) => waiting.push({ payload, resolve, reject }));
+        });
+        const answer = (ok) => {
+          const w = waiting.shift();
+          if (!w) return;
+          if (!ok) return w.reject(netFail());
+          if (w.payload.date) server.date = w.payload.date;
+          server.v += 1;
+          w.resolve(res({ body: body(w.payload.status === "done") }));
+        };
+        const poll = () => {
+          c.applySync({ sync_v: server.v, status: "pending", date: server.date, exercises: [] });
+        };
+        const label = `seed ${seed}`;
+        const steps = 4 + Math.floor(next() * 8);
+        for (let i = 0; i < steps; i++) {
+          const op = pick(["choose", "choose", "ok", "ok", "fail", "coach", "finish"]);
+          if (op === "choose") runs.push(choose(c, pick(DATES)));
+          else if (op === "ok") answer(true);
+          else if (op === "fail") answer(false);
+          else if (op === "coach") {
+            server.date = pick(DATES);
+            server.v += 1;
+            poll();
+          } else runs.push(c.finish());
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        const drain = async () => {
+          for (let i = 0; i < 60; i++) {
+            await vi.advanceTimersByTimeAsync(0);
+            if (!waiting.length) {
+              if (i > 2) break;
+              continue;
+            }
+            answer(true);
+          }
+          await Promise.allSettled(runs);
+        };
+        await drain();
+        if (c._datePending()) {
+          expect(c.workoutDate, label).toBe(c._dateCommitted);
+          const wanted = c._dateCommitted;
+          runs.push(c.finish());
+          await drain();
+          expect(server.date, label).toBe(wanted);
+        } else {
+          server.v += 1;
+          poll();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(c.workoutDate, label).toBe(server.date);
+        }
+        c._pollStopped = true;
+      }
+    }, 30000);
   });
 });
 
