@@ -134,52 +134,143 @@ def _raise_title_exists(existing):
 
 
 SUMMARY_MAX_LINES = 400
-SUMMARY_PREVIEW_CHARS = 60
+SUMMARY_MAX_CHARS = 30_000
+SUMMARY_CELL_CHARS = 40
+SUMMARY_NAME_CHARS = 80
+SUMMARY_NOTE_CHARS = 80
+SUMMARY_GOAL_CHARS = 200
+SUMMARY_MAX_WEEKS_SHOWN = 8
 
 
-def _preview(cell):
-    """One short line for a week-1 cell: text and sub-lines joined, truncated."""
-    text = "skipped" if cell["skipped"] and not cell["text"] else cell["text"]
-    joined = " ".join(" / ".join(p for p in (text, *cell["lines"]) if p).split())
-    if len(joined) > SUMMARY_PREVIEW_CHARS:
-        return joined[:SUMMARY_PREVIEW_CHARS] + "\u2026"
-    return joined
+def _clip(text, limit):
+    return text[:limit] + "\u2026" if len(text) > limit else text
 
 
-def _row_line(row):
+def _one_line(text, limit):
+    """Newlines collapsed to " / " (blank lines dropped), then clipped."""
+    parts = [part.strip() for part in text.splitlines()]
+    return _clip(" / ".join(part for part in parts if part), limit)
+
+
+def _plural(n, word):
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _cell_text(cell):
+    """A cell as one line: text and sub-lines joined by " / ", whitespace collapsed."""
+    parts = " / ".join(p for p in (cell["text"], *cell["lines"]) if p.strip())
+    return " ".join(parts.split())
+
+
+def _cell_preview(cell):
+    """The summary form of one week: its text, ``\u2013`` if blank, ``(skipped)``."""
+    text = _clip(_cell_text(cell), SUMMARY_CELL_CHARS)
+    if cell["skipped"]:
+        return f"{text} (skipped)" if text else "(skipped)"
+    return text or "\u2013"
+
+
+def _weeks_preview(cells):
+    """Every week of a row, ``" | "``-separated; "" when there is nothing to show."""
+    if all(not _cell_text(c) and not c["skipped"] for c in cells):
+        return ""
+    keys = {(_cell_text(c), c["skipped"]) for c in cells}
+    if len(keys) == 1 and len(cells) > 1:
+        return f"{_cell_preview(cells[0])} (all {len(cells)} weeks)"
+    shown = " | ".join(_cell_preview(c) for c in cells[:SUMMARY_MAX_WEEKS_SHOWN])
+    hidden = len(cells) - SUMMARY_MAX_WEEKS_SHOWN
+    if hidden > 0:
+        shown += f" | \u2026 +{hidden} more weeks"
+    return shown
+
+
+def _row_lines(row):
     extras = []
     if row["tempo"]:
         extras.append(f"tempo {row['tempo']}")
     if row["rest"]:
         extras.append(f"rest {row['rest']}")
-    if row["note"]:
-        extras.append("note")
-    line = f"    - {row['name']}"
+    line = f"    - {_clip(row['name'], SUMMARY_NAME_CHARS)}"
     if extras:
         line += f" [{', '.join(extras)}]"
-    preview = _preview(row["weeks"][0]) if row["weeks"] else ""
-    return f"{line}: {preview}" if preview else line
+    preview = _weeks_preview(row["weeks"])
+    if preview:
+        line += f": {preview}"
+    lines = [line]
+    note = _one_line(row["note"], SUMMARY_NOTE_CHARS)
+    if note:
+        lines.append(f"      note: {note}")
+    return lines
+
+
+def _totals_line(blocks, counts):
+    weeks = [block["week_count"] for block in blocks]
+    if len(blocks) == 1:
+        week_part = _plural(weeks[0], "week")
+    elif len(set(weeks)) == 1:
+        week_part = f"{_plural(weeks[0], 'week')} per block"
+    else:
+        week_part = f"weeks per block: {', '.join(str(w) for w in weeks)}"
+    return ", ".join(
+        [
+            _plural(counts["blocks"], "block"),
+            _plural(counts["days"], "day"),
+            _plural(counts["exercises"], "exercise"),
+            week_part,
+            f"{_plural(counts['cells_with_text'], 'cell')} with text",
+        ]
+    )
 
 
 def _summary(title, unit, blocks, goal=""):
-    """A compact, bounded outline for a coach to confirm (at most 400 lines)."""
-    lines = [f"{title} ({unit})"]
+    """A bounded outline for a coach to confirm: totals, then every row.
+
+    At most ``SUMMARY_MAX_LINES`` lines and ``SUMMARY_MAX_CHARS`` characters; the
+    title, goal and totals lines always appear, rows are cut from the end.
+    """
+    head = [f"{title} ({unit})"]
     if goal:
-        lines.append(f"Goal: {goal}")
+        head.append(f"Goal: {_one_line(goal, SUMMARY_GOAL_CHARS)}")
+    head.append(_totals_line(blocks, _counts(blocks)))
+    # Each entry is (lines, is_row); block and day headers are entries too.
+    entries = []
     for number, block in enumerate(blocks, start=1):
-        lines.append(f"Block {number}: {block['name']} ({block['week_count']} weeks)")
+        header = f"Block {number}: {block['name']} ({block['week_count']} weeks)"
+        entries.append(([header], False))
         for day in block["days"]:
             label = f"Day {day['day_number']}"
             if day["name"] and day["name"] != label:
                 label += f" - {day['name']}"
-            lines.append(f"  {label}")
+            entries.append(([f"  {label}"], False))
             if not day["exercises"]:
-                lines.append("    (no exercises)")
-            lines.extend(_row_line(row) for row in day["exercises"])
-    if len(lines) > SUMMARY_MAX_LINES:
-        omitted = lines[SUMMARY_MAX_LINES - 1 :]
-        rows = sum(1 for line in omitted if line.startswith("    - "))
-        lines = [*lines[: SUMMARY_MAX_LINES - 1], f"\u2026 and {rows} more rows"]
+                entries.append((["    (no exercises)"], False))
+            entries.extend((_row_lines(row), True) for row in day["exercises"])
+
+    def size(lines):
+        return sum(len(line) + 1 for line in lines)
+
+    everything = [*head, *(line for lines, _ in entries for line in lines)]
+    if len(everything) <= SUMMARY_MAX_LINES and size(everything) <= SUMMARY_MAX_CHARS:
+        return "\n".join(everything)
+
+    ending_room = len("\u2026 and 99999 more rows") + 1
+    lines = list(head)
+    used = size(lines) + ending_room
+    kept = 0
+    for entry_lines, _is_row in entries:
+        if (
+            len(lines) + len(entry_lines) > SUMMARY_MAX_LINES - 1
+            or used + size(entry_lines) > SUMMARY_MAX_CHARS
+        ):
+            break
+        lines.extend(entry_lines)
+        used += size(entry_lines)
+        kept += 1
+    while kept and not entries[kept - 1][1]:  # no dangling block/day header
+        kept -= 1
+        del lines[-len(entries[kept][0]) :]
+    omitted = sum(1 for _lines, is_row in entries[kept:] if is_row)
+    lines.append(f"\u2026 and {omitted} more rows")
     return "\n".join(lines)
 
 

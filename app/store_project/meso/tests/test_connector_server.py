@@ -1241,7 +1241,7 @@ def test_summary_totals_line_plurals_and_weeks_per_block(coach):
         "2 blocks, 3 days, 3 exercises, weeks per block: 4, 6, 4 cells with text"
     )
     same = [dict(blocks[0]), dict(blocks[0])]
-    assert "weeks per block" not in dry(coach, same, title="Same").splitlines()[1]
+    assert "4 weeks per block," in dry(coach, same, title="Same").splitlines()[1]
 
 
 def test_all_identical_weeks_show_once_with_a_count(coach):
@@ -1693,7 +1693,7 @@ def test_descriptions_are_honest_about_limits(token):
     create_d = tl["create_template"]["description"]
     assert "every problem" not in create_d
     assert "first 50" in create_d
-    assert len(create_d) < 3500
+    assert len(create_d) < 3800
     list_d = tl["list_templates"]["description"]
     assert "100 most recently modified" in list_d
     assert "total" in list_d
