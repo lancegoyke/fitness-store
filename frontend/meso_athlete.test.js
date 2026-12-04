@@ -5842,6 +5842,36 @@ describe("#756 review round 2 — one invariant for the workout date", () => {
       c.applySync({ sync_v: 20, status: "pending", date: "2026-11-20", exercises: [] });
       expect(c.dateError).toBe("");
     });
+
+    it("a delayed cell response older than an applied poll does not put the old date back", async () => {
+      const c = page();
+      c.syncV = 10;
+      c.exercises = [{ id: 1, coach_lines: [], sub_lines: [{ line: 1, text: "225 x 5", savedText: "" }] }];
+      let answer;
+      global.fetch = vi.fn().mockReturnValueOnce(
+        new Promise((r) => (answer = () => r(res({ body: { ok: true, sync_v: 11, log_date: "2026-12-04", cell: { id: 5, line: 1, text: "225 x 5", warn: false } } })))),
+      );
+      const saving = c.saveCell(c.exercises[0], 1);
+      await vi.advanceTimersByTimeAsync(0);
+      c.applySync({ sync_v: 12, status: "pending", date: "2026-11-20", exercises: [] });
+      c.syncV = 12;
+      expect(c.workoutDate).toBe("2026-11-20");
+      answer();
+      await saving;
+      expect(c.workoutDate).toBe("2026-11-20");
+      expect(c._logDate).toBe("2026-11-20");
+    });
+
+    it("a current cell response (sync_v at the page's stamp, or none) still reveals the log", async () => {
+      for (const extra of [{ sync_v: 10 }, {}]) {
+        const c = page();
+        c.syncV = 10;
+        c.exercises = [{ id: 1, coach_lines: [], sub_lines: [{ line: 1, text: "225 x 5", savedText: "" }] }];
+        global.fetch = vi.fn().mockResolvedValue(res({ body: { ok: true, ...extra, log_date: "2026-11-01", cell: { id: 5, line: 1, text: "225 x 5", warn: false } } }));
+        await c.saveCell(c.exercises[0], 1);
+        expect(c.workoutDate).toBe("2026-11-01");
+      }
+    });
   });
 
   describe("every interleaving settles", () => {
