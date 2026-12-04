@@ -296,7 +296,10 @@ def _counts(blocks):
         "days": sum(len(block["days"]) for block in blocks),
         "exercises": len(rows),
         "cells_with_text": sum(
-            1 for row in rows for cell in row["weeks"] if cell["text"].strip()
+            1
+            for row in rows
+            for cell in row["weeks"]
+            if cell["text"].strip() or any(line.strip() for line in cell["lines"])
         ),
     }
 
