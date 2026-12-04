@@ -1426,6 +1426,70 @@ describe("sub-line hydration", () => {
     ]);
   });
 
+  describe("a note row (#763)", () => {
+    function initWith(exercises) {
+      document.body.innerHTML =
+        '<script id="meso-log-data" type="application/json">' +
+        JSON.stringify({ log_url: LOG_URL, cell_url: CELL_URL, status: "pending", exercises }) +
+        "</script>";
+      const c = createLogger();
+      c.init();
+      return c;
+    }
+
+    it("opens with no padded inputs, and the card is quiet", () => {
+      const c = initWith([{ id: 7, text: "", note_row: true, pad_lines: 3, sub_lines: [] }]);
+      const ex = c.exercises[0];
+      expect(ex.sub_lines).toEqual([]);
+      expect(c.noteCard(ex)).toBe(true);
+    });
+
+    it("keeps padding every ordinary row, flagged or not", () => {
+      const c = initWith([
+        { id: 7, text: "3 x 10", note_row: false, pad_lines: 3 },
+        { id: 8, text: "3 x 10", pad_lines: 3 },
+      ]);
+      expect(c.exercises[0].sub_lines).toHaveLength(3);
+      expect(c.exercises[1].sub_lines).toHaveLength(3);
+      expect(c.noteCard(c.exercises[0])).toBe(false);
+      expect(c.noteCard(c.exercises[1])).toBe(false);
+    });
+
+    it("addLine opens one input, and the card stays quiet until a line is saved", () => {
+      const c = initWith([{ id: 7, text: "", note_row: true, pad_lines: 3, sub_lines: [] }]);
+      const ex = c.exercises[0];
+      c.addLine(ex);
+      expect(ex.sub_lines).toMatchObject([{ line: 1, text: "" }]);
+      expect(c.noteCard(ex)).toBe(true);
+      ex.sub_lines[0].text = "walked 30 min";
+      expect(c.noteCard(ex)).toBe(true);
+      ex.sub_lines[0].savedText = "walked 30 min";
+      expect(c.noteCard(ex)).toBe(false);
+    });
+
+    it("a logged line or read-only set makes it an ordinary card", () => {
+      const c = initWith([
+        { id: 7, text: "", note_row: true, pad_lines: 3, sub_lines: [{ line: 1, text: "walked" }] },
+        { id: 8, text: "", note_row: true, pad_lines: 3, logged_readonly: [{ id: 1, set_number: 1, label: "x" }] },
+      ]);
+      expect(c.noteCard(c.exercises[0])).toBe(false);
+      expect(c.noteCard(c.exercises[1])).toBe(false);
+    });
+
+    it("a poll that turns a note row into a real one pads it like a reload would", () => {
+      const c = initWith([{ id: 7, text: "", note_row: true, pad_lines: 2, sub_lines: [] }]);
+      c.applySync({
+        sync_v: 5,
+        exercises: [{ id: 7, text: "2 x 5", note_row: false, pad_lines: 2, sub_lines: [] }],
+      });
+      expect(c.exercises[0].note_row).toBe(false);
+      expect(c.exercises[0].sub_lines).toMatchObject([
+        { line: 1, text: "" },
+        { line: 2, text: "" },
+      ]);
+    });
+  });
+
   it.each([
     [0, 1],
     [-4, 1],
