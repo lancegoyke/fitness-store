@@ -2477,3 +2477,13 @@ describe("workout date: a poll's stamp outranks the request's older answer (#756
     expect(result.current.saveError).toBeNull();
   });
 });
+
+describe("showSaveError (#756)", () => {
+  it("surfaces a message in the save-error banner state", () => {
+    const { result } = setup();
+    act(() => {
+      result.current.showSaveError("The workout date can't be in the future.");
+    });
+    expect(result.current.saveError).toBe("The workout date can't be in the future.");
+  });
+});

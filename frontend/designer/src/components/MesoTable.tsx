@@ -134,6 +134,8 @@ export interface MesoTableProps {
   onSetWorkoutDate?(sessionId: number, date: string): void;
   /** #756: sessions with a date request in flight (their input is disabled). */
   pendingWorkoutDates?: ReadonlySet<number>;
+  /** #756: a refusal made client-side (a future date), shown in the save-error banner. */
+  onWorkoutDateError?(message: string): void;
 }
 
 interface CellExtras {
@@ -1298,6 +1300,8 @@ interface TableDayBlockProps {
   onSetWorkoutDate?(sessionId: number, date: string): void;
   /** #756: sessions with a date request in flight (their input is disabled). */
   pendingWorkoutDates?: ReadonlySet<number>;
+  /** #756: a refusal made client-side (a future date), shown in the save-error banner. */
+  onWorkoutDateError?(message: string): void;
 }
 
 /** The browser's LOCAL calendar date as YYYY-MM-DD (never UTC: a late-evening
@@ -1320,19 +1324,23 @@ function WorkoutDateInput({
   stored,
   busy,
   onCommit,
+  onError,
 }: {
   sessionId: number;
   weekNumber: number;
   stored: string | null;
   busy: boolean;
   onCommit?(sessionId: number, date: string): void;
+  onError?(message: string): void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const today = localToday();
   const commit = () => {
     if (draft === null) return;
     setDraft(null);
-    if (draft && draft !== stored && draft <= today) onCommit?.(sessionId, draft);
+    if (!draft || draft === stored) return;
+    if (draft > today) onError?.("The workout date can't be in the future.");
+    else onCommit?.(sessionId, draft);
   };
   return (
     <input
@@ -1383,6 +1391,7 @@ function TableDayBlock({
   onAddExerciseThisWeek,
   onSetWorkoutDate,
   pendingWorkoutDates,
+  onWorkoutDateError,
 }: TableDayBlockProps) {
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(day.name);
@@ -1568,6 +1577,7 @@ function TableDayBlock({
                           stored={logDates[key] ?? null}
                           busy={busy || !!pendingWorkoutDates?.has(sessionId)}
                           onCommit={onSetWorkoutDate}
+                          onError={onWorkoutDateError}
                         />
                       )}
                     </td>
@@ -1754,6 +1764,7 @@ export function MesoTable(props: MesoTableProps) {
     isTemplate,
     onSetWorkoutDate,
     pendingWorkoutDates,
+    onWorkoutDateError,
   } = props;
 
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -1919,6 +1930,7 @@ export function MesoTable(props: MesoTableProps) {
               onAddExerciseThisWeek={onAddExerciseThisWeek}
               onSetWorkoutDate={onSetWorkoutDate}
               pendingWorkoutDates={pendingWorkoutDates}
+              onWorkoutDateError={onWorkoutDateError}
             />
           ))}
         </SortableContext>

@@ -471,6 +471,8 @@ export function useGrid(options: UseGridOptions) {
     setSaveError(SAVE_ERROR_MESSAGE);
   }, []);
   const dismissSaveError = useCallback(() => setSaveError(null), []);
+  /** Show a message in the same banner (a refusal made before any request). */
+  const showSaveError = useCallback((message: string) => setSaveError(message), []);
 
   // #756: apply a `session_log: {session_id, date, logged?}` answer. For a
   // sub-line write (`fromLineWrite`) `logged` decides add/remove (an old server
@@ -1443,6 +1445,7 @@ export function useGrid(options: UseGridOptions) {
     cellUi,
     saveError,
     dismissSaveError,
+    showSaveError,
     patchRowColumns,
     addExercise,
     removeExercise,
