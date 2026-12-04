@@ -2449,3 +2449,31 @@ describe("workout date: one request at a time, restore to confirmed (#756)", () 
     await waitFor(() => expect(screen.getByTestId("workout-date-11")).not.toBeDisabled());
   });
 });
+
+// #756 adversarial round 3: a poll that lands during the request stamps the session.
+describe("workout date: a poll's stamp outranks the request's older answer (#756)", () => {
+  it("a delayed older success does not overwrite a date a poll delivered while the request was in flight", async () => {
+    const dated = (date: string, v: number) =>
+      grid({ sync_v: v, days: [day({ session_log_dates: { "1": date } })] });
+    const { result } = setup(dated("2026-12-04", 10));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let resolve!: (v: unknown) => void;
+    globalThis.fetch = vi.fn(() => new Promise((r) => (resolve = r))) as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+    });
+    act(() => {
+      result.current.applyRemoteGrid(dated("2026-11-19", 12)); // another client saved 11-19
+    });
+    expect(result.current.grid?.days[0]?.session_log_dates).toEqual({ "1": "2026-11-18" }); // optimistic kept
+    await act(async () => {
+      resolve(
+        res({ ok: true, session_log: { session_id: 11, logged: true, date: "2026-11-18" }, sync_v: 11 }),
+      );
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(result.current.grid?.days[0]?.session_log_dates).toEqual({ "1": "2026-11-19" });
+    expect(result.current.pendingWorkoutDates.has(11)).toBe(false);
+    expect(result.current.saveError).toBeNull();
+  });
+});
