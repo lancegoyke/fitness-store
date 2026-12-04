@@ -6885,6 +6885,30 @@ def _coach_cell_payload(cell, slot, week):
     }
 
 
+def _log_date_refusal(plan, user):
+    """The refusal ``session_log_date`` owes for this plan row, or None.
+
+    One helper, called twice: once on the unlocked read (cheap early refusal)
+    and again on the Plan row once it is locked, which is the one that counts.
+    """
+    if not plan.is_editable_by(user):
+        return _coach_message_error("You do not own this plan.", 403)
+    if not billing_access.can_edit_plan(plan):
+        return _coach_message_error(
+            "You're over your plan's athlete limit. Re-subscribe or end a "
+            "relationship to keep editing.",
+            402,
+            over_limit=True,
+        )
+    if plan.status == Plan.Status.ARCHIVED:
+        # An archived program is read-only history: its logs are not the
+        # coach's to re-date (nor the athlete's, see ``_athlete_session_or_404``).
+        return _coach_message_error("This program is archived.", 409)
+    if plan.athlete is None:
+        return _coach_message_error("Only a client's program has logged workouts.", 409)
+    return None
+
+
 def _coach_message_error(message, status, **extra):
     """A coach-side JSON error carrying both ``error`` and a readable ``message``."""
     return JsonResponse(
@@ -6919,22 +6943,9 @@ def session_log_date(request, plan_id, pk):
     plan = Plan.objects.select_related("relationship").filter(pk=plan_id).first()
     if plan is None:
         return _coach_message_error("Unknown plan.", 404)
-    if not plan.is_editable_by(request.user):
-        return _coach_message_error("You do not own this plan.", 403)
-    if not billing_access.can_edit_plan(plan):
-        return _coach_message_error(
-            "You're over your plan's athlete limit. Re-subscribe or end a "
-            "relationship to keep editing.",
-            402,
-            over_limit=True,
-        )
-    if plan.status == Plan.Status.ARCHIVED:
-        # An archived program is read-only history: its logs are not the
-        # coach's to re-date (nor the athlete's, see ``_athlete_session_or_404``).
-        return _coach_message_error("This program is archived.", 409)
-    athlete = plan.athlete
-    if athlete is None:
-        return _coach_message_error("Only a client's program has logged workouts.", 409)
+    refusal = _log_date_refusal(plan, request.user)
+    if refusal is not None:
+        return refusal
     try:
         payload = json.loads(request.body or "{}")
     except (json.JSONDecodeError, UnicodeDecodeError):
@@ -6949,11 +6960,21 @@ def session_log_date(request, plan_id, pk):
 
     with transaction.atomic():
         # LOCK ORDER (#588): Plan, then Session, like every athlete/coach log write.
-        if (
-            Plan.objects.select_for_update(no_key=True).filter(pk=plan.pk).first()
-            is None
-        ):
+        # The checks above ran on an unlocked read, and a relationship end that
+        # archives the plan can commit while this request waits for the lock:
+        # judge the FRESHLY LOCKED row, with the very same checks.
+        plan = (
+            Plan.objects.select_for_update(no_key=True)
+            .select_related("relationship")
+            .filter(pk=plan.pk)
+            .first()
+        )
+        if plan is None:
             return _coach_message_error("Unknown plan.", 404)
+        refusal = _log_date_refusal(plan, request.user)
+        if refusal is not None:
+            return refusal
+        athlete = plan.athlete
         session = (
             Session.objects.select_for_update(of=("self",))
             .filter(

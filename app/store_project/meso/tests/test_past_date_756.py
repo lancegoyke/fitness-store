@@ -590,7 +590,6 @@ class TestCoachLogDate:
         s = seed()
         client.force_login(s.coach)
         coach_set(client, s)
-        real = Plan.objects
 
         def archive_after_first_gate(plan):
             Plan.objects.filter(pk=plan.pk).update(status=Plan.Status.ARCHIVED)
@@ -601,7 +600,6 @@ class TestCoachLogDate:
             side_effect=archive_after_first_gate,
         ):
             resp = post_date(client, date_url(s), iso(days_ago(3)))
-        assert real is Plan.objects
         assert resp.status_code == 409
         assert resp.json()["message"] == "This program is archived."
         assert the_log(s.session, s.athlete).date == timezone.localdate()
