@@ -614,7 +614,8 @@ def test_descriptions_state_the_new_wording(token):
     create_d = specs["create_template"]["description"]
     get_d = specs["get_template"]["description"]
     assert '{"text": ""}' in get_d
-    assert "as is" in get_d
+    assert "unchanged" in get_d
+    assert "as is" not in get_d
     assert "tab or program name" in create_d
     assert "left out" in create_d
     for needle in ("every week", "totals", "tempo", "rest", "note"):
@@ -1200,7 +1201,7 @@ def test_summary_shows_goal_tempo_rest_and_note_on_its_own_line(coach):
     assert lines[0] == "Sum (lb)"
     assert lines[1] == "Goal: Mon/Wed/Fri"
     i = lines.index(
-        "    - B) Barbell incline press [tempo 201, rest 3m]: 4 x 2 / RPE 8 | 4 x 2"
+        "    - B) Barbell incline press [tempo 201, rest 3m]: W1 4 x 2 / RPE 8 | W2 4 x 2"
     )
     assert lines[i + 1] == "      note: keep elbows in"
 
@@ -1265,16 +1266,17 @@ def test_a_progression_row_shows_every_week(coach):
         }
     ]
     assert row_of(dry(coach, blocks), "Squat") == (
-        "    - Squat: 4 x 2 / RPE 8 | 8 x 2 / RPE 9 | 3 x 1 / RPE 6 | 10 x 2 / RPE 10"
+        "    - Squat: W1 4 x 2 / RPE 8 | W2 8 x 2 / RPE 9 | W3 3 x 1 / RPE 6"
+        " | W4 10 x 2 / RPE 10"
     )
 
 
 def test_blank_and_skipped_cells_are_marked(coach):
     blocks = block_with(weeks=["5 x 5", ""])
-    assert row_of(dry(coach, blocks), "Squat") == "    - Squat: 5 x 5 | \u2013"
+    assert row_of(dry(coach, blocks), "Squat") == "    - Squat: W1 5 x 5 | W2 \u2013"
     skipped = block_with(weeks=["5 x 5", {"text": "", "skipped": True}])
     assert row_of(dry(coach, skipped, title="S2"), "Squat") == (
-        "    - Squat: 5 x 5 | (skipped)"
+        "    - Squat: W1 5 x 5 | W2 (skipped)"
     )
 
 
@@ -1311,7 +1313,8 @@ def test_more_than_eight_weeks_are_cut_with_a_count(coach):
         }
     ]
     row = row_of(dry(coach, blocks), "Squat")
-    assert row == "    - Squat: " + " | ".join(weeks[:8]) + " | \u2026 +2 more weeks"
+    shown = " | ".join(f"W{n} {w}" for n, w in enumerate(weeks[:8], start=1))
+    assert row == "    - Squat: " + shown + " | \u2026 +2 more weeks"
 
 
 def test_twelve_identical_weeks_show_once(coach):
@@ -1332,9 +1335,9 @@ def test_twelve_identical_weeks_show_once(coach):
 def test_each_cell_preview_is_40_chars_with_an_ellipsis(coach):
     long = "w" * 60
     row = row_of(dry(coach, block_with(weeks=[long, "x"])), "Squat")
-    assert row == "    - Squat: " + "w" * 40 + "\u2026 | x"
+    assert row == "    - Squat: W1 " + "w" * 40 + "\u2026 | W2 x"
     multi = block_with(weeks=["a\nb", "x"])
-    assert "- Squat: a b | x" in dry(coach, multi, title="Multi")
+    assert "- Squat: W1 a b | W2 x" in dry(coach, multi, title="Multi")
 
 
 def test_note_snippet_collapses_newlines_and_truncates_at_80(coach):
@@ -1386,8 +1389,145 @@ def test_a_maximum_size_program_stays_under_30000_chars_with_totals(coach):
     result = tools.create_template(coach, title="Max", blocks=blocks, dry_run=True)
     text = result["summary_text"]
     assert len(text) <= 30_000
+    assert text.count("\n") + 1 <= 400
     assert text.splitlines()[1].startswith("12 blocks, 96 days, 2880 exercises")
     assert re.fullmatch(r"\u2026 and \d+ more rows", text.splitlines()[-1])
+
+
+def test_identity_is_compared_on_stored_values_not_the_display(coach):
+    split = block_with(
+        weeks=[{"text": "5 x 5", "lines": ["RPE 8"]}, {"text": "5 x 5 / RPE 8"}]
+    )
+    row = row_of(dry(coach, split), "Squat")
+    assert "(all" not in row
+    assert row == "    - Squat: W1 5 x 5 / RPE 8 | W2 5 x 5 / RPE 8"
+    spaced = dry(coach, block_with(weeks=["5  x 5", "5 x 5"]), title="Sp")
+    assert "(all" not in row_of(spaced, "Squat")
+    late = block_with(weeks=["a" * 45 + "1", "a" * 45 + "2"])
+    assert "(all" not in row_of(dry(coach, late, title="Late"), "Squat")
+    same = block_with(
+        weeks=[{"text": "5 x 5", "lines": ["RPE 8"]}] * 2,
+    )
+    assert row_of(dry(coach, same, title="Same"), "Squat") == (
+        "    - Squat: 5 x 5 / RPE 8 (all 2 weeks)"
+    )
+    flag = block_with(
+        weeks=[{"text": "5 x 5", "skipped": True}, {"text": "5 x 5"}],
+    )
+    assert "(all" not in row_of(dry(coach, flag, title="Flag"), "Squat")
+
+
+def test_a_pipe_inside_a_cell_cannot_read_as_two_weeks(coach):
+    row = row_of(dry(coach, block_with(weeks=["5 x 5 | 3 x 3", "1 x 1"])), "Squat")
+    assert row == "    - Squat: W1 5 x 5 | 3 x 3 | W2 1 x 1"
+
+
+def test_summary_has_no_embedded_newlines_or_tabs(coach):
+    blocks = [
+        {
+            "name": "Blk\nA\tB",
+            "week_count": 1,
+            "days": [
+                {
+                    "day_number": 1,
+                    "name": "Day\nOne",
+                    "exercises": [
+                        {
+                            "name": "Squat\r\nfront\tx",
+                            "tempo": "3\n0\t1",
+                            "rest": "2\nmin",
+                            "note": "a\tb\nc",
+                            "weeks": ["5 x 5"],
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+    text = tools.create_template(
+        coach, title="T\nitle\t1", goal="g\tx\ny", blocks=blocks, dry_run=True
+    )["summary_text"]
+    assert "\t" not in text and "\r" not in text
+    lines = text.splitlines()
+    assert text.count("\n") + 1 == len(lines) == 8
+    assert lines[0] == "T itle 1 (lb)"
+    assert lines[1] == "Goal: g x / y"
+    assert "Block 1: Blk A B (1 weeks)" in lines
+    assert "  Day 1 - Day One" in lines
+    assert "    - Squat front x [tempo 3 0 1, rest 2 min]: W1 5 x 5" in lines
+    assert "      note: a b / c" in lines
+
+
+def test_tempo_and_rest_are_cut_to_40_chars(coach):
+    row = row_of(dry(coach, block_with(tempo="t" * 64, rest="r" * 50)), "Squat")
+    assert f"[tempo {'t' * 40}\u2026, rest {'r' * 40}\u2026]" in row
+
+
+def test_newline_heavy_tempo_cannot_blow_the_physical_line_cap(coach):
+    exercises = [
+        {"name": f"Lift {i}", "tempo": "x" + "\n" * 62 + "x"} for i in range(7)
+    ]
+    blocks = [{"week_count": 1, "days": [{"day_number": 1, "exercises": exercises}]}]
+    text = tools.create_template(coach, title="NL", blocks=blocks, dry_run=True)[
+        "summary_text"
+    ]
+    assert len(text.splitlines()) == text.count("\n") + 1
+    rows = [ln for ln in text.splitlines() if ln.startswith("    - ")]
+    assert len(rows) == 7
+    assert len(text.splitlines()) == 3 + 1 + 1 + 7  # head, block, day, rows
+
+
+def test_get_template_text_recreates_through_the_server_path(token, coach):
+    made = tools.create_template(
+        coach,
+        title="Orig",
+        goal="Mon/Wed/Fri",
+        unit="kg",
+        blocks=[
+            {
+                "week_count": 3,
+                "days": [
+                    {
+                        "day_number": 1,
+                        "exercises": [
+                            {"name": "Off or walk"},
+                            {
+                                "name": "Squat",
+                                "tempo": "30X0",
+                                "weeks": [
+                                    {"text": "5 x 5", "lines": ["RPE 8"]},
+                                    "",
+                                    {"text": "", "skipped": True},
+                                ],
+                            },
+                        ],
+                    }
+                ],
+            }
+        ],
+    )
+    read = json.loads(
+        text_of(call("get_template", {"template_id": made["template_id"]}, token=token))
+    )
+    extra = set(read) - {"title", "unit", "goal", "blocks"}
+    assert extra  # the read-back carries fields create_template rejects
+    resp = call(
+        "create_template",
+        {
+            "title": "Copy",
+            "unit": read["unit"],
+            "goal": read["goal"],
+            "blocks": read["blocks"],
+        },
+        token=token,
+    )
+    assert result_of(resp)["isError"] is False
+    copy_id = Plan.objects.get(owner=coach, title="Copy").pk
+    again = json.loads(
+        text_of(call("get_template", {"template_id": copy_id}, token=token))
+    )
+    assert again["blocks"] == read["blocks"]
+    assert (again["unit"], again["goal"]) == (read["unit"], read["goal"])
 
 
 def test_summary_is_capped_at_400_lines(coach):
