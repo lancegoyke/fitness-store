@@ -11,6 +11,7 @@ relationship (N1). Roles are marked by the presence of a ``CoachProfile`` /
 ``AthleteProfile`` rather than flags on the User model (N3).
 """
 
+import datetime as _dt
 import uuid
 from collections import defaultdict
 from datetime import timedelta
@@ -22,6 +23,7 @@ from django.db import models
 from django.db import router
 from django.db import transaction
 from django.db.models.functions import Now
+from django.db.models.functions import TruncDate
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
@@ -2398,6 +2400,63 @@ def _newest_log_pk_subquery(session_ref, athlete_ref):
     )
 
 
+# #756 — recording a workout on a past date.
+#
+# ``TIME_ZONE`` is UTC and there is no per-user zone, so the server cannot know
+# an athlete's local day. Two deliberately coarse, zone-free bounds stand in:
+#
+# * A date is in the FUTURE only when it is later than ``now + 14h`` (UTC+14 is
+#   the furthest-ahead zone): "a day that has not started anywhere on Earth".
+#   A US athlete's evening, when the server's own "today" is already tomorrow,
+#   is therefore never rejected.
+# * A log is BACKDATED only when its ``date`` was already over EVERYWHERE on
+#   Earth when the log was written: ``date < (created_at - 12h)`` as a UTC date
+#   (UTC-12 is the furthest-behind zone). A US evening session dated with the
+#   athlete's local day is NOT backdated, so it keeps counting as training
+#   "now" for cadence, the PR toast and the settle sweep.
+FUTURE_DATE_TOLERANCE = timedelta(hours=14)
+BACKDATED_TOLERANCE = timedelta(hours=12)
+
+
+def latest_allowed_log_date(now=None):
+    """The latest workout date a client may post: ``(now + 14h)`` as a UTC date."""
+    return (
+        ((now or timezone.now()) + FUTURE_DATE_TOLERANCE)
+        .astimezone(_dt.timezone.utc)
+        .date()
+    )
+
+
+def _backdated_threshold():
+    """``(created_at - 12h)`` as a UTC date, as a queryset expression.
+
+    Simple on both backends: a datetime minus a constant interval, truncated to
+    a date in UTC (Postgres: ``(created_at - interval) AT TIME ZONE 'UTC'`` cast
+    to ``date``; SQLite: Django's registered ``django_datetime_cast_date``).
+    """
+    return TruncDate(
+        models.ExpressionWrapper(
+            models.F("created_at") - BACKDATED_TOLERANCE,
+            output_field=models.DateTimeField(),
+        ),
+        tzinfo=_dt.timezone.utc,
+    )
+
+
+def backdated_q():
+    """``Q`` for ``SessionLog.is_backdated`` (#756): dated, and before the threshold."""
+    return models.Q(date__isnull=False, date__lt=_backdated_threshold())
+
+
+def not_backdated_q():
+    """``Q`` for the complement of ``backdated_q`` (undated, or within tolerance).
+
+    Spelled out rather than ``~backdated_q()`` so a NULL ``date`` is plainly
+    "not backdated" and never falls out of the result via SQL's three-valued NOT.
+    """
+    return models.Q(date__isnull=True) | models.Q(date__gte=_backdated_threshold())
+
+
 class SessionLogQuerySet(models.QuerySet):
     def create_for_pair(self, session, athlete, **fields):
         """Insert the pair's log, or return the one that already exists (#699).
@@ -2427,6 +2486,18 @@ class SessionLogQuerySet(models.QuerySet):
             if existing is None:
                 raise
             return existing
+
+    def backdated(self):
+        """Logs whose ``date`` was already over everywhere when they were written.
+
+        The queryset form of ``SessionLog.is_backdated`` (#756); an undated log
+        is never backdated.
+        """
+        return self.filter(backdated_q())
+
+    def not_backdated(self):
+        """Every other log: undated, or dated within the 12h tolerance."""
+        return self.filter(not_backdated_q())
 
     def newest_per_pair(self):
         """Only the logs that are the newest for their ``(session, athlete)`` pair.
@@ -2509,6 +2580,32 @@ class SessionLog(models.Model):
 
     def __str__(self):
         return f"{self.athlete.display_name()} · {self.session}"
+
+    @property
+    def is_backdated(self):
+        """Whether the workout date was over everywhere when the log was written.
+
+        ``date < (created_at - 12h)`` as a UTC date (#756); the property form of
+        ``SessionLogQuerySet.backdated``. Backdated logs are keyed on their
+        ``date`` by cadence, skip the PR toast, and settle after a short quiet
+        period. An undated log is never backdated.
+        """
+        if self.date is None:
+            return False
+        created = self.created_at or timezone.now()
+        threshold = (created - BACKDATED_TOLERANCE).astimezone(_dt.timezone.utc).date()
+        return self.date < threshold
+
+    @property
+    def effective_at(self):
+        """When the workout counts as having happened, for cadence and feeds.
+
+        A backdated log reads as its ``date`` (start of that UTC day); every
+        other log stays on ``created_at``, the server-stamped write clock.
+        """
+        if self.is_backdated:
+            return _dt.datetime.combine(self.date, _dt.time.min, _dt.timezone.utc)
+        return self.created_at
 
 
 # ---------------------------------------------------------------------------

@@ -87,6 +87,15 @@ function notifyTourRefresh() {
   }
 }
 
+// The browser's own calendar day as YYYY-MM-DD: the "Workout date" field's
+// default and its `max` (#756). Local, not UTC: an athlete in the evening is
+// still on their own day while the server's clock may already be on the next.
+function localToday() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+}
+
 // The athlete's freeform sub-line stack per exercise is capped at this many
 // lines (matches the server's MAX_CELL_LINE) so `addLine` can't fabricate an
 // unbounded stack.
@@ -213,6 +222,18 @@ function createLogger() {
     _ownEntries: {}, // ids of the outbox entries this page wrote or restored
     _flushing: null, // the flush pass in progress, if any
     _flushAgain: false, // a flush was asked for mid-pass; run one more
+    // The "Workout date" field (#756). `workoutDate` is what it shows (the log's
+    // date, or the browser's today while nothing is logged); `_logDate` is the
+    // date the SERVER's log carries, null while no log exists. `_dateTouched` is
+    // "the athlete changed the field in this page view": only then does Finish
+    // send a date, and the poll stops overwriting it. `_dateShown` is the last
+    // value accepted, what a refused change goes back to.
+    workoutDate: "",
+    dateMax: "",
+    dateError: "",
+    _logDate: null,
+    _dateShown: "",
+    _dateTouched: false,
     notes: "", // the athlete's note to their coach for the whole session
     notesMax: 2000,
     _notesSavedText: "", // the note as the server last confirmed it
@@ -256,6 +277,10 @@ function createLogger() {
       this.exercises = data.exercises || [];
       this.applyProgress(data.progress);
       this.notes = data.notes || "";
+      this.dateMax = localToday();
+      this._logDate = typeof data.date === "string" && data.date ? data.date : null;
+      this.workoutDate = this._logDate || this.dateMax;
+      this._dateShown = this.workoutDate;
       this.notesMax = data.notes_max || 2000;
       this.syncV = Number.isInteger(data.sync_v) ? data.sync_v : null;
       this.syncUrl =
@@ -702,7 +727,84 @@ function createLogger() {
         this.notes = data.notes;
         this._notesSavedText = data.notes;
       }
+      // The workout date (#756), under the same newer-answer rule as status and
+      // notes. The server's log date is always remembered (it decides whether a
+      // change posts or is held), but the field itself only follows it while
+      // the athlete hasn't changed it in this page view. No log (null) leaves
+      // the field on its default.
+      if (logFresh && (typeof data.date === "string" || data.date === null)) {
+        this._logDate = data.date || null;
+        if (this._logDate && !this._dateTouched) {
+          this.workoutDate = this._logDate;
+          this._dateShown = this._logDate;
+        }
+      }
       return deferred;
+    },
+
+    // The "Workout date" field changed (#756). With a log, the date-only form
+    // moves its date at once (nothing else about the log changes); with none,
+    // the value is just held and rides along with the first cell write. A
+    // refused date (a future one) shows the server's message and goes back.
+    // Offline, the value stays and Finish carries it, since the field is then
+    // marked changed.
+    async dateChanged() {
+      const next = this.workoutDate;
+      const previous = this._dateShown;
+      const wasTouched = this._dateTouched;
+      this.dateError = "";
+      if (!next) {
+        // A cleared field has no date to send: back to what it was.
+        this.workoutDate = previous;
+        return;
+      }
+      if (next === previous) return;
+      this._dateTouched = true;
+      if (this._logDate === null || !this.logUrl) {
+        this._dateShown = next;
+        return;
+      }
+      this._markActive();
+      let res;
+      try {
+        res = await postJson(
+          this.logUrl,
+          { date: next, date_only: true },
+          this.csrf,
+        );
+      } catch (netErr) {
+        this._dateShown = next; // Finish sends it
+        return;
+      }
+      if (res.redirected || isRetryableStatus(res.status)) {
+        this._dateShown = next;
+        return;
+      }
+      if (!res.ok) {
+        let message = "";
+        if (res.status === 400) {
+          try {
+            message = (await res.text()).trim();
+          } catch (e) {
+            message = "";
+          }
+        }
+        this.dateError =
+          message && message.length < 200
+            ? message
+            : "Couldn\u2019t change the date.";
+        this.workoutDate = previous;
+        this._dateTouched = wasTouched;
+        return;
+      }
+      this._dateShown = next;
+      this._logDate = next;
+      try {
+        const data = await res.json();
+        this._adoptLogV(data && data.sync_v);
+      } catch (e) {
+        this._adoptLogV(undefined);
+      }
     },
 
     // The exercise whose input holds focus (a sub-line or the 1RM), as its id
@@ -881,6 +983,9 @@ function createLogger() {
       // whether the request lands now or after a sync.
       this.status = "done";
       const payload = { status: "done" };
+      // The date only when the athlete changed the field in this page view
+      // (#756): a stale page must never overwrite a date the coach set.
+      if (this._dateTouched && this.workoutDate) payload.date = this.workoutDate;
       // Written ahead, like a line (#527): the wait below can take a while on
       // bad wifi, and leaving the page meanwhile must not lose the finish. The
       // flush leaves this entry to finish(), which takes it out once it lands.
@@ -1192,7 +1297,7 @@ function createLogger() {
       // typed lines, with its `sets`) is superseded as it always was.
       const carried = earlier.map((i) => {
         const kept = {};
-        for (const key of ["status", "notes"]) {
+        for (const key of ["status", "notes", "date"]) {
           if (key in i.body) kept[key] = i.body[key];
         }
         return kept;
@@ -1807,6 +1912,8 @@ function createLogger() {
       const busy = (this._lineSavesRunning[key] || 0) > 0;
       if (!busy && !this._lineNeedsSending(entry, text, ex.id, line)) return;
       const body = { exercise_id: ex.id, line, text };
+      // The date the line was typed with (#756): a queued write keeps it.
+      if (this.workoutDate) body.date = this.workoutDate;
       // `new` only when the server surely holds nothing here: with an earlier
       // save still running it may already hold that text, and a replay flagged
       // `new` would file a correction on another line as a second set.
@@ -1886,6 +1993,10 @@ function createLogger() {
       // `_writeAheadOnBlur`); a replay carries the flag it was queued with.
       let newLine = false;
       let token = "";
+      // The workout date this write was typed with (#756): the field as it is
+      // for a fresh save, what the outbox entry holds for a replay (an entry
+      // from before this existed has none and gets the server's today).
+      let date = "";
       if (fromQueue) {
         // Send what the queue holds for this cell NOW. A blur that ran first
         // may already have saved newer text and dropped the entry; replaying
@@ -1893,6 +2004,7 @@ function createLogger() {
         sent = this.queuedCell(ex.id, line);
         if (!sent) return "skipped";
         text = sent.body.text;
+        if (typeof sent.body.date === "string") date = sent.body.date;
         newLine = sent.body.new === true;
         if (newLine && typeof sent.body.token === "string" && sent.body.token) {
           token = sent.body.token;
@@ -1921,7 +2033,9 @@ function createLogger() {
         if (!entry.newToken) entry.newToken = makeToken();
         token = entry.newToken;
       }
+      if (!fromQueue) date = this.workoutDate || "";
       const body = { exercise_id: ex.id, line, text };
+      if (date) body.date = date;
       if (newLine) {
         body.new = true;
         if (token) body.token = token;
@@ -1994,6 +2108,17 @@ function createLogger() {
       // whose `as_of` is older than the one already shown.
       this.applyProgress(data.progress);
       this._adoptWriteV(ex.id, data.sync_v);
+      // This write may have created the log, dated as sent (#756): learn it.
+      // When the log already existed the server ignored our date and says its
+      // own, which then shows.
+      if (typeof data.log_date === "string" || data.log_date === null) {
+        const learned = this._logDate === null && data.log_date !== null;
+        this._logDate = data.log_date;
+        if (learned) {
+          this.workoutDate = data.log_date;
+          this._dateShown = data.log_date;
+        }
+      }
       // Checked after the last await: a merge may have renumbered or dropped
       // this entry while the body was being read, and then this reply says
       // nothing about it.

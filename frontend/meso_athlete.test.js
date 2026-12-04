@@ -5064,3 +5064,254 @@ describe("live session sync: final round (#709)", () => {
     expect(c.exercises[0].e1rm).toBe("150");
   });
 });
+
+// ---- #756: the "Workout date" field ----
+
+describe("#756 — the workout date field", () => {
+  const DATE_URL = LOG_URL;
+  const sent = (i = 0) => JSON.parse(global.fetch.mock.calls[i][1].body);
+  const cellOk = (extra = {}) =>
+    res({ body: { ok: true, cell: { id: 5, line: 1, text: "225 x 5", warn: false }, ...extra } });
+
+  function page(overrides = {}) {
+    const c = makeLogger({ cellUrl: CELL_URL, ...overrides });
+    c.dateMax = "2026-12-04";
+    c.workoutDate = "2026-12-04";
+    c._dateShown = "2026-12-04";
+    c.exercises = [{ id: 1, coach_lines: [], sub_lines: [{ line: 1, text: "225 x 5", savedText: "" }] }];
+    return c;
+  }
+
+  describe("init", () => {
+    function boot(data) {
+      document.body.innerHTML = "";
+      const script = document.createElement("script");
+      script.id = "meso-log-data";
+      script.type = "application/json";
+      script.textContent = JSON.stringify({
+        log_url: LOG_URL,
+        cell_url: CELL_URL,
+        status: "pending",
+        exercises: [],
+        progress: { logged: 0, prescribed: 0 },
+        sync_v: 1,
+        ...data,
+      });
+      document.body.appendChild(script);
+      const c = createLogger();
+      c._canPoll = () => false;
+      c.init();
+      return c;
+    }
+
+    afterEach(() => {
+      document.body.innerHTML = "";
+      vi.useRealTimers();
+    });
+
+    it("shows the log's date when a log exists", () => {
+      const c = boot({ date: "2026-11-20" });
+      expect(c.workoutDate).toBe("2026-11-20");
+      expect(c._logDate).toBe("2026-11-20");
+      expect(c._dateTouched).toBe(false);
+    });
+
+    it("defaults to the browser's local today, which is also the max, with no log", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 11, 4, 23, 30)); // a local evening
+      const c = boot({ date: null });
+      expect(c.dateMax).toBe("2026-12-04");
+      expect(c.workoutDate).toBe("2026-12-04");
+      expect(c._logDate).toBeNull();
+    });
+  });
+
+  describe("cell writes carry the date", () => {
+    it("every cell write sends the field's value", async () => {
+      const c = page();
+      c.workoutDate = "2026-11-20";
+      global.fetch = vi.fn().mockResolvedValue(cellOk());
+      await c.saveCell(c.exercises[0], 1);
+      expect(sent().date).toBe("2026-11-20");
+    });
+
+    it("a write queued offline keeps the date it was typed with, whatever the field says later", async () => {
+      const c = page();
+      c.workoutDate = "2026-11-20";
+      global.fetch = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+      const run = c.saveCell(c.exercises[0], 1);
+      expect(c.readQueue()[0].body.date).toBe("2026-11-20"); // written ahead at the blur
+      await run;
+      expect(c.readQueue()[0].body.date).toBe("2026-11-20");
+      c.workoutDate = "2026-12-01"; // the field moves on before the replay
+      global.fetch = vi.fn().mockResolvedValue(cellOk());
+      await c.flushQueue();
+      expect(sent().date).toBe("2026-11-20");
+    });
+
+    it("an old outbox entry with no date replays without one", async () => {
+      const c = page();
+      c.workoutDate = "2026-11-20";
+      c.writeQueue([
+        { kind: "cell", url: CELL_URL, id: "old", body: { exercise_id: 1, line: 1, text: "100 x 5" } },
+      ]);
+      global.fetch = vi.fn().mockResolvedValue(cellOk());
+      await c.flushQueue();
+      expect("date" in sent()).toBe(false);
+    });
+
+    it("learns the log from the answer: the field shows the date the server kept", async () => {
+      const c = page();
+      c.workoutDate = "2026-11-20";
+      global.fetch = vi.fn().mockResolvedValue(cellOk({ log_date: "2026-11-01" }));
+      await c.saveCell(c.exercises[0], 1);
+      expect(c._logDate).toBe("2026-11-01");
+      expect(c.workoutDate).toBe("2026-11-01");
+    });
+
+    it("a write that created no log leaves the held value alone", async () => {
+      const c = page();
+      c.workoutDate = "2026-11-20";
+      c._dateTouched = true;
+      global.fetch = vi.fn().mockResolvedValue(cellOk({ log_date: null }));
+      await c.saveCell(c.exercises[0], 1);
+      expect(c._logDate).toBeNull();
+      expect(c.workoutDate).toBe("2026-11-20");
+    });
+  });
+
+  describe("changing the field", () => {
+    it("with no log it only holds the value (no request)", async () => {
+      const c = page();
+      global.fetch = vi.fn();
+      c.workoutDate = "2026-11-20";
+      await c.dateChanged();
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(c._dateTouched).toBe(true);
+      expect(c.workoutDate).toBe("2026-11-20");
+    });
+
+    it("with a log it posts the date-only form at once", async () => {
+      const c = page();
+      c._logDate = "2026-12-04";
+      global.fetch = vi.fn().mockResolvedValue(res({ body: { ...logBody("pending"), sync_v: 9 } }));
+      c.workoutDate = "2026-11-20";
+      await c.dateChanged();
+      expect(global.fetch.mock.calls[0][0]).toBe(DATE_URL);
+      expect(sent()).toEqual({ date: "2026-11-20", date_only: true });
+      expect(c._logDate).toBe("2026-11-20");
+      expect(c._logV).toBe(9);
+      expect(c.dateError).toBe("");
+    });
+
+    it("a rejected date shows the server's message and restores the previous value", async () => {
+      const c = page();
+      c._logDate = "2026-12-04";
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        redirected: false,
+        text: async () => "The workout date can't be in the future.",
+      });
+      c.workoutDate = "2026-12-20";
+      await c.dateChanged();
+      expect(c.dateError).toBe("The workout date can't be in the future.");
+      expect(c.workoutDate).toBe("2026-12-04");
+      expect(c._dateTouched).toBe(false);
+      expect(c._logDate).toBe("2026-12-04");
+    });
+
+    it("offline it keeps the value and Finish carries it", async () => {
+      const c = page();
+      c._logDate = "2026-12-04";
+      global.fetch = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+      c.workoutDate = "2026-11-20";
+      await c.dateChanged();
+      expect(c.workoutDate).toBe("2026-11-20");
+      expect(c._dateTouched).toBe(true);
+      global.fetch = vi.fn().mockResolvedValue(res({ body: logBody("done") }));
+      await c.finish();
+      expect(sent()).toEqual({ status: "done", date: "2026-11-20" });
+    });
+
+    it("clearing the field puts the previous value back and sends nothing", async () => {
+      const c = page();
+      c._logDate = "2026-12-04";
+      global.fetch = vi.fn();
+      c.workoutDate = "";
+      await c.dateChanged();
+      expect(c.workoutDate).toBe("2026-12-04");
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("Finish", () => {
+    it("sends no date when the athlete never changed the field in this page view", async () => {
+      const c = page();
+      c._logDate = "2026-11-20";
+      c.workoutDate = "2026-11-20";
+      global.fetch = vi.fn().mockResolvedValue(res({ body: logBody("done") }));
+      await c.finish();
+      expect(sent()).toEqual({ status: "done" });
+    });
+
+    it("sends the date once the athlete changed it", async () => {
+      const c = page();
+      c.workoutDate = "2026-11-20";
+      await c.dateChanged(); // held, no log yet
+      global.fetch = vi.fn().mockResolvedValue(res({ body: logBody("done") }));
+      await c.finish();
+      expect(sent()).toEqual({ status: "done", date: "2026-11-20" });
+    });
+
+    it("a queued Finish keeps its date when a note is queued after it", () => {
+      const c = page();
+      c.enqueue({ status: "done", date: "2026-11-20" });
+      c.enqueue({ notes: "felt good" });
+      expect(c.readQueue()[0].body).toEqual({ status: "done", date: "2026-11-20", notes: "felt good" });
+    });
+  });
+
+  describe("live sync", () => {
+    it("takes the server's date while the athlete has not changed the field", () => {
+      const c = page();
+      c.applySync({ sync_v: 7, status: "pending", date: "2026-11-01", exercises: [] });
+      expect(c._logDate).toBe("2026-11-01");
+      expect(c.workoutDate).toBe("2026-11-01");
+    });
+
+    it("never overwrites a date the athlete changed in this page view", () => {
+      const c = page();
+      c.workoutDate = "2026-11-20";
+      c._dateTouched = true;
+      c._dateShown = "2026-11-20";
+      c.applySync({ sync_v: 7, status: "pending", date: "2026-11-01", exercises: [] });
+      expect(c.workoutDate).toBe("2026-11-20");
+      expect(c._logDate).toBe("2026-11-01"); // still learned, so a change posts
+    });
+
+    it("no log on the server leaves the field on its default", () => {
+      const c = page();
+      c.applySync({ sync_v: 7, status: "pending", date: null, exercises: [] });
+      expect(c.workoutDate).toBe("2026-12-04");
+      expect(c._logDate).toBeNull();
+    });
+  });
+});
+
+describe("athlete_session.html — workout date (#756)", () => {
+  const html = readFileSync(
+    resolve(process.cwd(), "app/store_project/templates/meso/athlete_session.html"),
+    "utf8",
+  );
+
+  it("has a labelled date input capped at the browser's today, above the exercises", () => {
+    const tag = html.match(/<input[^>]*data-testid="workout-date"[^>]*>/)[0];
+    expect(tag).toContain('type="date"');
+    expect(tag).toContain(':max="dateMax"');
+    expect(tag).toContain('x-model="workoutDate"');
+    expect(tag).toContain('@change="dateChanged()"');
+    expect(html).toContain('for="meso-workout-date"');
+    expect(html.indexOf('data-testid="workout-date"')).toBeLessThan(html.indexOf('data-testid="exercise-card"'));
+  });
+});

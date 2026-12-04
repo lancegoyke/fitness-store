@@ -16,6 +16,7 @@ Definitions, kept in step with the code:
 
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
@@ -34,6 +35,7 @@ from store_project.meso.factories import WeekFactory
 from store_project.meso.models import LoggedSet
 from store_project.meso.models import PlanAction
 from store_project.meso.models import SessionLog
+from store_project.meso.models import bump_plan_sync
 from store_project.meso.models import read_plan_sync
 from store_project.meso.tests._helpers import day
 from store_project.meso.tests._helpers import presc
@@ -491,7 +493,10 @@ class TestCoachLogDate:
 
     def test_a_session_of_another_plan_is_a_404(self, client):
         s = seed()
-        other = seed(coach=s.coach)
+        other_plan = PlanFactory(relationship=s.rel, title="Another")
+        other_meso = MesocycleFactory(plan=other_plan, name="O", order=0)
+        other_week = WeekFactory(mesocycle=other_meso, index=1)
+        other = SimpleNamespace(plan=other_plan, week=other_week)
         client.force_login(s.coach)
         coach_set(client, s)
         resp = client.post(
@@ -655,6 +660,7 @@ class TestAthletePage:
     def test_the_date_is_null_in_the_payload_without_a_log(self, client):
         s = seed()
         client.force_login(s.athlete)
+        bump_plan_sync(s.plan.pk)  # something changed, so the poll answers in full
         sync = client.get(
             reverse("meso:athlete_session_sync", kwargs={"pk": s.session.pk}),
             {"v": 0},

@@ -255,6 +255,12 @@ urlpatterns = [
         views.session_delete,
         name="api_session_delete",
     ),
+    # Move the workout date of the athlete's log for one session (#756).
+    path(
+        "api/plan/<int:plan_id>/session/<int:pk>/log-date/",
+        views.session_log_date,
+        name="api_session_log_date",
+    ),
     # Reorder a session's exercise rows (dnd-kit designer, Phase 4, #403).
     path(
         "api/plan/<int:plan_id>/session/<int:pk>/reorder/",

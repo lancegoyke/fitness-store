@@ -40,6 +40,18 @@
       <span class="meso-badge" data-testid="session-status" :class="status === 'done' ? 'meso-badge--ok' : ''" x-text="status === 'done' ? 'Logged' : 'To do'">{{ session.status_label }}</span>
     </div>
 
+    {% comment %} #756: the workout date. Defaults to the log's date, or the browser's today
+       while nothing is logged (the logger fills it in); `max` is the browser's today, and
+       the server is the real gate (it also refuses a future date). Changing it with a log
+       moves that log's date at once; with none the value rides on the first line typed. {% endcomment %}
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+      <label for="meso-workout-date" class="meso-row-meta meso-mono" style="margin:0;">Workout date</label>
+      <input id="meso-workout-date" type="date" data-testid="workout-date" class="meso-phone-input"
+             x-model="workoutDate" :max="dateMax" @change="dateChanged()"
+             style="padding:5px 8px;border:1px solid var(--line);background:var(--rail);" />
+      <span class="meso-row-meta" data-testid="workout-date-error" style="color:var(--warn);" x-show="dateError" x-cloak x-text="dateError"></span>
+    </div>
+
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap;">
       <span class="meso-mono" data-testid="set-progress" style="font-size:12px;font-weight:700;color:var(--ink);" x-text="progressLabel">{{ session.progress_label }}</span>
       <span class="meso-row-meta" data-testid="log-instruction" x-show="status !== 'done'">Lines save as you type. Tap <strong>Finish session</strong> when you're done.</span>

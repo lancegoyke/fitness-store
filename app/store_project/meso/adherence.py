@@ -12,7 +12,14 @@ they're putting in" than progress through a fixed denominator. The signal is
 **recency** — how long since the athlete's last logged (done) session — plus a
 secondary rolling volume count, both keyed off ``SessionLog.created_at`` (the
 server-stamped log-write clock, always present and monotonic, unlike the
-nullable athlete-entered ``date``). Three caveats apply: ``created_at``
+nullable athlete-entered ``date``) — EXCEPT for a BACKDATED log (#756), which
+is keyed on its ``date`` instead. A backdated log is one whose ``date`` was
+already over everywhere on Earth when it was written (``SessionLog.is_backdated``:
+``date < created_at - 12h`` as a UTC date), i.e. a coach or athlete entering a
+past workout; keying it on ``created_at`` would read a six-session backfill as
+"trained just now". The 12h tolerance is deliberate: a US evening session dated
+with the athlete's local day is NOT backdated, so ordinary logging is exactly as
+before. Caveats: ``created_at``
 is *write* time, so re-saving an old workout reads as fresh; any
 recency-based signal penalizes an athlete who trains but doesn't log — a
 coaching-culture tradeoff, not a code one; and ``athlete_log_session``
@@ -22,7 +29,14 @@ a session logged pending days ago and only marked done today still orders
 (and windows, for ``link_session_count``) by that original time, reading as
 stale — or falling outside the 14-day window entirely — instead of today.
 Closing this would need a separate written-at/completed-at timestamp, which
-is out of scope for the ``created_at``-only design decided in §4a.
+is out of scope for the ``created_at``-only design decided in §4a. The same
+applies to a log that becomes backdated later (the coach moves its date back):
+it simply starts reading on its ``date`` from then on.
+
+Every query below is therefore split in two — non-backdated logs on
+``created_at``, backdated logs on ``date`` — and the two are merged in Python
+(``SessionLog.effective_at`` is the one definition of "when it counts"), which
+keeps the SQL to plain comparisons that mean the same on SQLite and Postgres.
 
 These are HISTORY reads, so they keep counting a log on a soft-deleted
 session, but only the newest log of each ``(session, athlete)`` pair
@@ -33,13 +47,17 @@ Nothing here mutates state; it's a pure read layer the presenter formats.
 """
 
 from datetime import timedelta
+from datetime import timezone as dt_timezone
 
 from django.db.models import F
+from django.db.models import Q
 from django.utils import timezone
 
 from .models import CoachAthlete
 from .models import Plan
 from .models import SessionLog
+from .models import backdated_q
+from .models import not_backdated_q
 
 
 def link_last_trained(link):
@@ -57,7 +75,7 @@ def link_last_trained(link):
     """
     if link is None:
         return None
-    return (
+    base = (
         SessionLog.objects.newest_per_pair()
         .filter(
             session__week__mesocycle__plan__relationship=link,
@@ -66,9 +84,24 @@ def link_last_trained(link):
         )
         .exclude(session__week__mesocycle__plan__status=Plan.Status.ARCHIVED)
         .select_related("session__week__mesocycle__plan")
-        .order_by("-created_at")
-        .first()
     )
+    newest = _latest_by_effective_time(base, 1)
+    return newest[0] if newest else None
+
+
+def _latest_by_effective_time(logs, limit):
+    """The ``limit`` newest of ``logs`` by ``SessionLog.effective_at`` (#756).
+
+    Two plain ordered queries — non-backdated by ``created_at``, backdated by
+    ``date`` — each limited to ``limit`` (the top ``limit`` overall can only
+    come from the top ``limit`` of one side), merged and re-sorted in Python.
+    """
+    live = list(logs.not_backdated().order_by("-created_at", "-pk")[:limit])
+    past = list(logs.backdated().order_by("-date", "-created_at", "-pk")[:limit])
+    merged = sorted(
+        [*live, *past], key=lambda log: (log.effective_at, log.pk), reverse=True
+    )
+    return merged[:limit]
 
 
 def link_recency_days(link):
@@ -81,6 +114,9 @@ def link_recency_days(link):
     log = link_last_trained(link)
     if log is None:
         return None
+    if log.is_backdated:
+        # A backfilled workout: whole days between today and its own date.
+        return (timezone.now().astimezone(dt_timezone.utc).date() - log.date).days
     return (timezone.now() - log.created_at).days
 
 
@@ -96,14 +132,19 @@ def link_session_count(link, *, days=14):
     if link is None:
         return 0
     since = timezone.now() - timedelta(days=days)
+    # A backdated log is windowed on its date (as a UTC date, against the same
+    # cutoff's date); every other log on created_at, as before.
+    in_window = (Q(created_at__gte=since) & not_backdated_q()) | (
+        Q(date__gte=since.astimezone(dt_timezone.utc).date()) & backdated_q()
+    )
     return (
         SessionLog.objects.newest_per_pair()
         .filter(
             session__week__mesocycle__plan__relationship=link,
             athlete=link.athlete,
             status=SessionLog.Status.DONE,
-            created_at__gte=since,
         )
+        .filter(in_window)
         .exclude(session__week__mesocycle__plan__status=Plan.Status.ARCHIVED)
         .values("session_id")
         .distinct()
@@ -118,16 +159,18 @@ def recent_logs(coach, *, limit=8):
     off the feed, matching the roster's athlete list), to non-**archived** plans
     (an archived plan's sessions must not resurface), and to *done* logs only —
     the feed answers "who finished a session," not "who opened
-    one." Ordered by when the log was
-    written (``created_at``), so re-saving an old workout surfaces as fresh
-    activity and the order never depends on the nullable workout ``date``. The
+    one." Ordered by ``SessionLog.effective_at``: when the log was written
+    (``created_at``), so re-saving an old workout surfaces as fresh activity and
+    the order never depends on the nullable workout ``date`` — except a BACKDATED
+    log (#756), which sorts on its ``date`` so a backfill does not flood the top
+    of the feed. The
     log's ``athlete`` is tied to the plan's own athlete: the write path always
     enforces this, but the model carries no DB constraint, so a stray mismatched
     row (admin / import) must not surface an unrelated name + a profile link the
     coach can't open. ``select_related`` the athlete + session so the presenter
     formats each event without a per-row query.
     """
-    return list(
+    logs = (
         SessionLog.objects.newest_per_pair()
         .filter(
             status=SessionLog.Status.DONE,
@@ -139,5 +182,5 @@ def recent_logs(coach, *, limit=8):
         )
         .exclude(session__week__mesocycle__plan__status=Plan.Status.ARCHIVED)
         .select_related("athlete", "session")
-        .order_by("-created_at")[:limit]
     )
+    return _latest_by_effective_time(logs, limit)
