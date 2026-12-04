@@ -23,7 +23,7 @@
 // every structural verb so a double-click can't race two refetches.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiPost, apiPostResult } from "../lib/api";
-import type { CellLine, GridCell, GridDay, GridHistory, GridRow, GridWeek, MesoGrid } from "../lib/api";
+import type { CellLine, SessionLogState, GridCell, GridDay, GridHistory, GridRow, GridWeek, MesoGrid } from "../lib/api";
 
 export type Id = number | string;
 
@@ -464,19 +464,25 @@ export function useGrid(options: UseGridOptions) {
   }, []);
   const dismissSaveError = useCallback(() => setSaveError(null), []);
 
-  // #756: apply a `session_log: {session_id, date}` answer. A null date = the
-  // session has no log any more, so its entry goes away (`removeOnNull`); the
-  // log-date endpoint instead keeps the entry with an empty value.
-  const adoptSessionLog = useCallback((data: Record<string, any> | null, removeOnNull: boolean) => {
-    const sl = data?.session_log;
+  // #756: apply a `session_log: {session_id, date, logged?}` answer. For a
+  // sub-line write (`fromLineWrite`) `logged` decides add/remove (an old server
+  // without it: a null date means no log); the log-date endpoint always keeps
+  // the entry. An answer older than the newest one recorded for the session, or
+  // than a grid already applied, is dropped: it would put back a stale date.
+  const adoptSessionLog = useCallback((data: Record<string, any> | null, fromLineWrite: boolean) => {
+    const sl = data?.session_log as SessionLogState | undefined;
     if (!sl || typeof sl.session_id !== "number") return;
     const v = data?.sync_v;
     if (typeof v === "number") {
       const cur = logDateVRef.current.get(sl.session_id);
-      if (cur === undefined || v > cur) logDateVRef.current.set(sl.session_id, v);
+      if (cur !== undefined && v < cur) return;
+      if (appliedVRef.current !== undefined && v < appliedVRef.current) return;
+      logDateVRef.current.set(sl.session_id, v);
     }
-    const date = typeof sl.date === "string" ? sl.date : removeOnNull ? undefined : null;
-    setGrid((prev) => (prev ? withSessionLogDate(prev, sl.session_id, date) : prev));
+    const date: string | null = typeof sl.date === "string" ? sl.date : null;
+    const logged = typeof sl.logged === "boolean" ? sl.logged : date !== null;
+    const next = fromLineWrite && !logged ? undefined : date;
+    setGrid((prev) => (prev ? withSessionLogDate(prev, sl.session_id, next) : prev));
   }, []);
 
   // Per-cell UI (notices, refusal drafts, retry marks), keyed by cellUiKey.
@@ -608,8 +614,21 @@ export function useGrid(options: UseGridOptions) {
                 (logDateInflightRef.current.get(sid) ?? 0) > 0 || (logDateVRef.current.get(sid) ?? -1) > gv;
               if (!held) continue;
               const dates = { ...(day.session_log_dates ?? {}) };
-              if (localDay.session_log_dates && wk in localDay.session_log_dates) {
-                dates[wk] = localDay.session_log_dates[wk]!;
+              const hasLocal = !!localDay.session_log_dates && wk in localDay.session_log_dates;
+              // A request still unanswered: the fetched date is not adopted, so
+              // don't claim its stamp either (the next poll re-delivers it, which
+              // is what heals a request that then fails).
+              if ((logDateInflightRef.current.get(sid) ?? 0) > 0) {
+                const fetchedHas = !!day.session_log_dates && wk in day.session_log_dates;
+                if (
+                  hasLocal !== fetchedHas ||
+                  (hasLocal && localDay.session_log_dates![wk] !== day.session_log_dates![wk])
+                ) {
+                  suppressed = true;
+                }
+              }
+              if (hasLocal) {
+                dates[wk] = localDay.session_log_dates![wk]!;
               } else delete dates[wk];
               day = { ...day, session_log_dates: dates };
             }
