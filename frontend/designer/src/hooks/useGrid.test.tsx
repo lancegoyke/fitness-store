@@ -2095,3 +2095,106 @@ describe("focus survives a remote merge (#709 PR 2)", () => {
     expect(screen.getByTestId("cell-line-100-2")).toHaveFocus();
   });
 });
+
+// #756: the coach's "Workout date" control (session log date).
+describe("setWorkoutDate (#756)", () => {
+  const withLog = (date: string | null = "2026-11-20") =>
+    grid({ days: [day({ session_log_dates: { "1": date } })] });
+  const logDates = (r: { current: ReturnType<typeof useGrid> }) => r.current.grid?.days[0]?.session_log_dates;
+
+  it("optimistically sets the date, POSTs {date}, and settles on the server's date", async () => {
+    const { result } = setup(withLog());
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      res({ ok: true, session_log: { session_id: 11, date: "2026-11-18" }, sync_v: 5 }),
+    ) as unknown as typeof fetch;
+
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+    });
+    expect(logDates(result)).toEqual({ "1": "2026-11-18" });
+    const [url, opts] = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    expect(url).toBe("/meso/api/plan/7/session/11/log-date/");
+    expect(opts.method).toBe("POST");
+    expect(opts.headers["X-CSRFToken"]).toBe("tok");
+    expect(sentBody()).toEqual({ date: "2026-11-18" });
+    await waitFor(() => expect(logDates(result)).toEqual({ "1": "2026-11-18" }));
+  });
+
+  it("settles on the date the server returns when it differs", async () => {
+    const { result } = setup(withLog());
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      res({ ok: true, session_log: { session_id: 11, date: "2026-11-17" }, sync_v: 5 }),
+    ) as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+    });
+    await waitFor(() => expect(logDates(result)).toEqual({ "1": "2026-11-17" }));
+  });
+
+  it("restores the previous date and surfaces the server's message on failure", async () => {
+    const { result } = setup(withLog());
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      res({ ok: false, message: "The workout date can't be in the future." }, false, 400),
+    ) as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "2099-01-01");
+    });
+    await waitFor(() => expect(result.current.saveError).toBe("The workout date can't be in the future."));
+    expect(logDates(result)).toEqual({ "1": "2026-11-20" });
+  });
+
+  it("restores the previous date on a network failure", async () => {
+    const { result } = setup(withLog());
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    globalThis.fetch = vi.fn().mockRejectedValue(new Error("offline")) as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+    });
+    await waitFor(() => expect(result.current.saveError).toBeTruthy());
+    expect(logDates(result)).toEqual({ "1": "2026-11-20" });
+  });
+
+  it("does not POST for an empty or unchanged date", () => {
+    const { result } = setup(withLog());
+    globalThis.fetch = vi.fn() as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "");
+      result.current.setWorkoutDate(11, "2026-11-20");
+    });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("a sub-line write answer with session_log.date makes the date appear", async () => {
+    const { result } = setup(); // no session_log_dates at all
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      res({ ok: true, session_log: { session_id: 11, date: "2026-12-04" }, sync_v: 3 }),
+    ) as unknown as typeof fetch;
+    act(() => {
+      result.current.writeCellLine(9, 1, 1, "100 x 5");
+    });
+    await waitFor(() => expect(logDates(result)).toEqual({ "1": "2026-12-04" }));
+  });
+
+  it("a sub-line write answer with session_log.date null removes the date", async () => {
+    const { result } = setup(withLog());
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      res({ ok: true, session_log: { session_id: 11, date: null }, sync_v: 3 }),
+    ) as unknown as typeof fetch;
+    act(() => {
+      result.current.writeCellLine(9, 1, 1, "");
+    });
+    await waitFor(() => expect(logDates(result)).toEqual({}));
+  });
+
+  it("a sub-line write answer without session_log changes nothing", async () => {
+    const { result } = setup(withLog());
+    globalThis.fetch = vi.fn().mockResolvedValue(res({ ok: true, sync_v: 3 })) as unknown as typeof fetch;
+    act(() => {
+      result.current.writeCellLine(9, 1, 1, "RPE 8");
+    });
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(logDates(result)).toEqual({ "1": "2026-11-20" });
+  });
+});

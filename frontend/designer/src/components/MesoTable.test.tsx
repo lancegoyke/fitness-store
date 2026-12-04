@@ -2602,3 +2602,126 @@ describe("dirty drafts survive a remote change (#709 PR 2)", () => {
     expect(screen.getByTestId("cell-athlete-marker-100")).toHaveTextContent("✓ 1 set");
   });
 });
+
+// #756: the coach's per-day "Workout date" row — one date input per week whose
+// session has a log, so a set line typed for an athlete can be moved to the day
+// it was really done.
+describe("workout date row (#756)", () => {
+  const twoWeeks = (logDates?: Record<string, string | null>) => {
+    const d = day({
+      session_ids: { "1": 11, "2": 12 },
+      rows: [row({ cells: { "1": cell(), "2": cell({ prescription_id: 101 }) } })],
+    });
+    if (logDates !== undefined) d.session_log_dates = logDates;
+    return grid({ weeks: [week(), week({ id: 2, index: 1, label: "Wk 2" })], days: [d] });
+  };
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is hidden when session_log_dates is empty", () => {
+    render(<MesoTable {...baseProps({ grid: twoWeeks({}) })} />);
+    expect(screen.queryByTestId("workout-date-11")).not.toBeInTheDocument();
+    expect(screen.queryByText("Workout date")).not.toBeInTheDocument();
+  });
+
+  it("is hidden when session_log_dates is missing (older payload)", () => {
+    render(<MesoTable {...baseProps({ grid: twoWeeks(undefined) })} />);
+    expect(screen.queryByTestId("workout-date-11")).not.toBeInTheDocument();
+    expect(screen.queryByText("Workout date")).not.toBeInTheDocument();
+  });
+
+  it("shows an input only in weeks that have an entry, with the right value", () => {
+    render(<MesoTable {...baseProps({ grid: twoWeeks({ "2": "2026-11-20" }) })} />);
+    expect(screen.getByText("Workout date")).toBeInTheDocument();
+    expect(screen.queryByTestId("workout-date-11")).not.toBeInTheDocument();
+    const input = screen.getByTestId("workout-date-12") as HTMLInputElement;
+    expect(input.type).toBe("date");
+    expect(input.value).toBe("2026-11-20");
+    expect(input).toHaveAttribute("aria-label", "Workout date, week 2");
+  });
+
+  it("renders an empty value for a null date", () => {
+    render(<MesoTable {...baseProps({ grid: twoWeeks({ "1": null }) })} />);
+    expect((screen.getByTestId("workout-date-11") as HTMLInputElement).value).toBe("");
+  });
+
+  it("caps max at the browser's LOCAL today", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 4, 23, 45)); // local Dec 4, late evening
+    render(<MesoTable {...baseProps({ grid: twoWeeks({ "1": "2026-11-20" }) })} />);
+    expect(screen.getByTestId("workout-date-11")).toHaveAttribute("max", "2026-12-04");
+  });
+
+  it("typing intermediate dates makes no call until blur, then exactly one with the final value", () => {
+    const onSetWorkoutDate = vi.fn();
+    render(<MesoTable {...baseProps({ grid: twoWeeks({ "1": "2026-11-20" }), onSetWorkoutDate })} />);
+    const input = screen.getByTestId("workout-date-11") as HTMLInputElement;
+    input.focus();
+    for (const v of ["0002-11-20", "0020-11-20", "0202-11-20", "2026-11-18"]) {
+      fireEvent.change(input, { target: { value: v } });
+    }
+    expect(onSetWorkoutDate).not.toHaveBeenCalled();
+    expect(input.value).toBe("2026-11-18");
+    fireEvent.blur(input);
+    expect(onSetWorkoutDate).toHaveBeenCalledTimes(1);
+    expect(onSetWorkoutDate).toHaveBeenCalledWith(11, "2026-11-18");
+  });
+
+  it("Enter commits the draft once", () => {
+    const onSetWorkoutDate = vi.fn();
+    render(<MesoTable {...baseProps({ grid: twoWeeks({ "1": "2026-11-20" }), onSetWorkoutDate })} />);
+    const input = screen.getByTestId("workout-date-11");
+    fireEvent.change(input, { target: { value: "2026-11-18" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.blur(input);
+    expect(onSetWorkoutDate).toHaveBeenCalledTimes(1);
+    expect(onSetWorkoutDate).toHaveBeenCalledWith(11, "2026-11-18");
+  });
+
+  it("Escape restores the stored value and makes no call", () => {
+    const onSetWorkoutDate = vi.fn();
+    render(<MesoTable {...baseProps({ grid: twoWeeks({ "1": "2026-11-20" }), onSetWorkoutDate })} />);
+    const input = screen.getByTestId("workout-date-11") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "2026-11-18" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.blur(input);
+    expect(input.value).toBe("2026-11-20");
+    expect(onSetWorkoutDate).not.toHaveBeenCalled();
+  });
+
+  it("blur with an unchanged date makes no call", () => {
+    const onSetWorkoutDate = vi.fn();
+    render(<MesoTable {...baseProps({ grid: twoWeeks({ "1": "2026-11-20" }), onSetWorkoutDate })} />);
+    fireEvent.blur(screen.getByTestId("workout-date-11"));
+    expect(onSetWorkoutDate).not.toHaveBeenCalled();
+  });
+
+  it("refuses a draft later than local today: restores, no call", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 4, 12, 0));
+    const onSetWorkoutDate = vi.fn();
+    render(<MesoTable {...baseProps({ grid: twoWeeks({ "1": "2026-11-20" }), onSetWorkoutDate })} />);
+    const input = screen.getByTestId("workout-date-11") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "2026-12-05" } });
+    fireEvent.blur(input);
+    expect(onSetWorkoutDate).not.toHaveBeenCalled();
+    expect(input.value).toBe("2026-11-20");
+  });
+
+  it("clearing the input and blurring makes no call and restores the stored value", () => {
+    const onSetWorkoutDate = vi.fn();
+    render(<MesoTable {...baseProps({ grid: twoWeeks({ "1": "2026-11-20" }), onSetWorkoutDate })} />);
+    const input = screen.getByTestId("workout-date-11") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.blur(input);
+    expect(onSetWorkoutDate).not.toHaveBeenCalled();
+    expect(input.value).toBe("2026-11-20");
+  });
+
+  it("is disabled while busy", () => {
+    render(<MesoTable {...baseProps({ busy: true, grid: twoWeeks({ "1": "2026-11-20" }) })} />);
+    expect(screen.getByTestId("workout-date-11")).toBeDisabled();
+  });
+});

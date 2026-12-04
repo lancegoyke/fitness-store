@@ -583,3 +583,35 @@
 .meso-cell-refusal {
   width: 100%;
 }
+
+/* #756: the quiet per-day "Workout date" row (a coach-entered athlete log's
+   date). Small muted label in the sticky name column, compact date input that
+   fits the narrow week column. */
+.meso-table tbody .meso-table-workout-date-row td {
+  padding: 3px 12px;
+  background: var(--rail);
+  vertical-align: middle;
+}
+.meso-table tbody .meso-table-workout-date-row .meso-table-workout-date-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.meso-workout-date-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 1px 4px;
+  font: inherit;
+  font-size: 11px;
+  color: var(--dim);
+  background: transparent;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+}
+.meso-workout-date-input:focus-visible {
+  color: var(--ink);
+}
