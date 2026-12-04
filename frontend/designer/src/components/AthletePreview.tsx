@@ -160,10 +160,10 @@ export function AthletePreview({
                 if (!taken.has(n)) emptyLines.push(n);
               }
               const placeholder = athletePlaceholder(exercise.text);
-              // A blank row with no cue and nothing logged is a note (#763), as on
-              // the athlete's page: name, note, tempo/rest if set, and one
-              // "+ add a line" — no target line and no empty inputs.
-              if (!exercise.text.trim() && sub.length === 0) {
+              // A blank row with no coach cue is a note (#763), as on the athlete's
+              // page: name, note, tempo/rest if set, any lines already logged, and
+              // one "+ add a line" — no target line and no empty inputs.
+              if (!exercise.text.trim() && cues.length === 0) {
                 const meta = [
                   note,
                   exercise.tempo?.trim() ? `tempo ${exercise.tempo.trim()}` : "",
@@ -189,6 +189,27 @@ export function AthletePreview({
                       )}
                     </div>
                     <div className="meso-phone-exercise-log">
+                      {athleteLines.length > 0 && (
+                        <div className="meso-phone-exercise-log-label">what you did</div>
+                      )}
+                      {athleteLines.map((line, lineIndex) => (
+                        <Fragment key={line.line}>
+                          <input
+                            className="meso-phone-exercise-line"
+                            data-testid={`athlete-line-${exercise.id}-${lineIndex}`}
+                            value={line.text}
+                            readOnly
+                          />
+                          {line.entered_by_coach ? (
+                            <span
+                              className="meso-mono meso-phone-line-mark"
+                              data-testid={`athlete-line-coach-mark-${exercise.id}-${lineIndex}`}
+                            >
+                              logged by coach
+                            </span>
+                          ) : null}
+                        </Fragment>
+                      ))}
                       <button
                         type="button"
                         className="meso-btn meso-btn--ghost"

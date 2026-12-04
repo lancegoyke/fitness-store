@@ -319,8 +319,8 @@ function createLogger() {
       if (!Array.isArray(ex.coach_lines)) ex.coach_lines = [];
       // Typed text that has no line to live on (see `applyExerciseLines`).
       if (!Array.isArray(ex.unplaced)) ex.unplaced = [];
-      // A note row (#763: a blank coach row, nothing logged) gets no padding —
-      // the "+ add a line" button is its one way in.
+      // A note row (#763: a blank coach row with no cue) gets no padding — the
+      // "+ add a line" button is its one way in.
       if (!ex.note_row) this._padLines(ex);
       ex.sub_lines.sort((a, b) => (a.line || 0) - (b.line || 0));
       // What the server holds for each line, so a blur that changes nothing
@@ -365,15 +365,11 @@ function createLogger() {
       }
     },
 
-    // Is this exercise drawn as a quiet note (#763)? The server flags a blank
-    // coach row with nothing logged (`note_row`); the card stays quiet while
-    // the athlete only has empty inputs open, and turns ordinary once a line
-    // is SAVED (what a reload would show) or the row holds any logged history.
+    // Is this exercise drawn as a quiet note (#763)? Just the server's flag: a
+    // blank coach row with no cue. No target line and no padding, whatever the
+    // athlete has logged; their lines still render from `sub_lines`.
     noteCard(ex) {
-      if (!ex || !ex.note_row) return false;
-      if ((ex.logged_readonly || []).length) return false;
-      if ((ex.unplaced || []).length) return false;
-      return !(ex.sub_lines || []).some((l) => (l.savedText || "").trim() !== "");
+      return !!(ex && ex.note_row);
     },
 
     // The quiet card's second line: the coach's note, tempo and rest, only
