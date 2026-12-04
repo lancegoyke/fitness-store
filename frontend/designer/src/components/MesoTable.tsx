@@ -132,6 +132,8 @@ export interface MesoTableProps {
   isTemplate?: boolean;
   /** #756: move a session's log to the date the workout really happened. */
   onSetWorkoutDate?(sessionId: number, date: string): void;
+  /** #756: sessions with a date request in flight (their input is disabled). */
+  pendingWorkoutDates?: ReadonlySet<number>;
 }
 
 interface CellExtras {
@@ -1294,6 +1296,8 @@ interface TableDayBlockProps {
   onFillAcrossWeeks(cellId: number): void;
   onAddExerciseThisWeek(day: GridDay, weekId: number): void;
   onSetWorkoutDate?(sessionId: number, date: string): void;
+  /** #756: sessions with a date request in flight (their input is disabled). */
+  pendingWorkoutDates?: ReadonlySet<number>;
 }
 
 /** The browser's LOCAL calendar date as YYYY-MM-DD (never UTC: a late-evening
@@ -1378,6 +1382,7 @@ function TableDayBlock({
   onFillAcrossWeeks,
   onAddExerciseThisWeek,
   onSetWorkoutDate,
+  pendingWorkoutDates,
 }: TableDayBlockProps) {
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(day.name);
@@ -1561,7 +1566,7 @@ function TableDayBlock({
                           sessionId={sessionId}
                           weekNumber={week.index + 1}
                           stored={logDates[key] ?? null}
-                          busy={busy}
+                          busy={busy || !!pendingWorkoutDates?.has(sessionId)}
                           onCommit={onSetWorkoutDate}
                         />
                       )}
@@ -1748,6 +1753,7 @@ export function MesoTable(props: MesoTableProps) {
     onDiscardRefusal,
     isTemplate,
     onSetWorkoutDate,
+    pendingWorkoutDates,
   } = props;
 
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -1912,6 +1918,7 @@ export function MesoTable(props: MesoTableProps) {
               onFillAcrossWeeks={onFillAcrossWeeks}
               onAddExerciseThisWeek={onAddExerciseThisWeek}
               onSetWorkoutDate={onSetWorkoutDate}
+              pendingWorkoutDates={pendingWorkoutDates}
             />
           ))}
         </SortableContext>

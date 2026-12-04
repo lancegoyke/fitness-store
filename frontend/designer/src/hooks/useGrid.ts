@@ -431,6 +431,14 @@ export function useGrid(options: UseGridOptions) {
   // sync_v of the last answer adopted for it, and date POSTs not yet answered.
   const logDateVRef = useRef<Map<number, number>>(new Map());
   const logDateInflightRef = useRef<Map<number, number>>(new Map());
+  // The date (or null = undated log, undefined = no log) the SERVER last
+  // confirmed per session: from every applied grid, and every version-checked
+  // `session_log` answer. A failed date request restores to this, never to a
+  // snapshot taken when it was sent. `queuedDateRef`: the latest date asked for
+  // while a request for that session was in flight (sent when it settles).
+  const confirmedDateRef = useRef<Map<number, string | null | undefined>>(new Map());
+  const queuedDateRef = useRef<Map<number, string>>(new Map());
+  const [pendingWorkoutDates, setPendingWorkoutDates] = useState<ReadonlySet<number>>(new Set());
   const recordAdoptedV = (key: string, v: unknown) => {
     if (typeof v !== "number") return;
     const cur = adoptedVRef.current.get(key);
@@ -482,6 +490,7 @@ export function useGrid(options: UseGridOptions) {
     const date: string | null = typeof sl.date === "string" ? sl.date : null;
     const logged = typeof sl.logged === "boolean" ? sl.logged : date !== null;
     const next = fromLineWrite && !logged ? undefined : date;
+    confirmedDateRef.current.set(sl.session_id, next);
     setGrid((prev) => (prev ? withSessionLogDate(prev, sl.session_id, next) : prev));
   }, []);
 
@@ -607,6 +616,11 @@ export function useGrid(options: UseGridOptions) {
           // #756: keep a local log date that is newer than (or still awaiting)
           // the fetched grid, the same rule as a cell's adopted stamp.
           let day = fetchedDay;
+          for (const [wk, sid] of Object.entries(fetchedDay.session_ids)) {
+            if ((logDateVRef.current.get(sid) ?? -1) > gv) continue; // an older grid than an adopted answer
+            const fd = fetchedDay.session_log_dates;
+            confirmedDateRef.current.set(sid, fd && wk in fd ? fd[wk] : undefined);
+          }
           const localDay = prev?.days.find((d) => d.session_slot_id === fetchedDay.session_slot_id);
           if (localDay) {
             for (const [wk, sid] of Object.entries(fetchedDay.session_ids)) {
@@ -1046,43 +1060,76 @@ export function useGrid(options: UseGridOptions) {
   );
 
   /** #756: move a session's log to the day the workout really happened.
-   * Optimistic; settles on the server's date; on failure restores the previous
-   * date and shows the server's message in the save-error banner. An empty or
-   * unchanged date is ignored. */
+   * Optimistic; settles on the server's date. One request per session at a
+   * time: a call made while one is in flight is queued (last wins) and sent
+   * when it settles. On failure the row returns to the date the SERVER last
+   * confirmed and the server's message shows in the save-error banner. An
+   * empty or unchanged date is ignored. */
   const setWorkoutDate = useCallback(
     (sessionId: number, date: string) => {
       if (!date) return;
-      const current = gridRef.current;
-      let previous: string | null | undefined;
-      for (const day of current?.days ?? []) {
+      let local: string | null | undefined;
+      for (const day of gridRef.current?.days ?? []) {
         const key = weekKeyOfSession(day, sessionId);
         if (key !== undefined && day.session_log_dates && key in day.session_log_dates) {
-          previous = day.session_log_dates[key];
+          local = day.session_log_dates[key];
         }
       }
-      if (previous === undefined || previous === date) return;
+      if (local === undefined) return;
+      const inflight = (logDateInflightRef.current.get(sessionId) ?? 0) > 0;
+      if (!inflight && local === date) return;
       touch();
-      bump(logDateInflightRef.current, sessionId, 1);
       setGrid((prev) => (prev ? withSessionLogDate(prev, sessionId, date) : prev));
-      const restore = () => setGrid((prev) => (prev ? withSessionLogDate(prev, sessionId, previous) : prev));
-      const write = apiPostResult(`/meso/api/plan/${planId}/session/${sessionId}/log-date/`, { date }, csrf)
-        .then((result) => {
-          const data =
-            result.data && typeof result.data === "object" ? (result.data as Record<string, any>) : null;
-          if (result.ok && data) {
-            adoptSessionLog(data, false);
-            return;
+      if (inflight) {
+        queuedDateRef.current.set(sessionId, date);
+        return;
+      }
+      if (!confirmedDateRef.current.has(sessionId)) confirmedDateRef.current.set(sessionId, local);
+      bump(logDateInflightRef.current, sessionId, 1);
+      setPendingWorkoutDates((prev) => new Set(prev).add(sessionId));
+      const run = async () => {
+        let sending = date;
+        for (;;) {
+          let failed = false;
+          try {
+            const result = await apiPostResult(
+              `/meso/api/plan/${planId}/session/${sessionId}/log-date/`,
+              { date: sending },
+              csrf,
+            );
+            const data =
+              result.data && typeof result.data === "object" ? (result.data as Record<string, any>) : null;
+            if (result.ok && data) {
+              adoptSessionLog(data, false);
+            } else {
+              failed = true;
+              console.error("Workout date change failed", result.status);
+              setSaveError(typeof data?.message === "string" && data.message ? data.message : SAVE_ERROR_MESSAGE);
+            }
+          } catch (err) {
+            failed = true;
+            reportFailure("Workout date change failed", err);
           }
-          restore();
-          const message = typeof data?.message === "string" && data.message ? data.message : SAVE_ERROR_MESSAGE;
-          console.error("Workout date change failed", result.status);
-          setSaveError(message);
-        })
-        .catch((err) => {
-          restore();
-          reportFailure("Workout date change failed", err);
-        })
-        .finally(() => bump(logDateInflightRef.current, sessionId, -1));
+          const confirmed = confirmedDateRef.current.get(sessionId);
+          const queued = queuedDateRef.current.get(sessionId);
+          queuedDateRef.current.delete(sessionId);
+          if (queued !== undefined && queued !== confirmed) {
+            sending = queued;
+            continue;
+          }
+          if (failed || queued !== undefined) {
+            setGrid((prev) => (prev ? withSessionLogDate(prev, sessionId, confirmed) : prev));
+          }
+          break;
+        }
+        bump(logDateInflightRef.current, sessionId, -1);
+        setPendingWorkoutDates((prev) => {
+          const next = new Set(prev);
+          next.delete(sessionId);
+          return next;
+        });
+      };
+      const write = run();
       pendingWritesRef.current.add(write);
       write.finally(() => pendingWritesRef.current.delete(write));
     },
@@ -1384,6 +1431,7 @@ export function useGrid(options: UseGridOptions) {
     renameExercise,
     writeCellLine,
     setWorkoutDate,
+    pendingWorkoutDates,
     retryCellLine,
     dismissCellNotice,
     discardRefusal,
