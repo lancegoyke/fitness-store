@@ -1305,6 +1305,55 @@ function localToday(): string {
   return `${d.getFullYear()}-${mm}-${dd}`;
 }
 
+/** #756: one week's workout-date input. Edits stay in a local draft while the
+ * field is focused (a keyboard-typed date passes through valid-looking
+ * intermediates like year 0002/0020/0202); only blur or Enter commits, once.
+ * Escape drops the draft. An empty draft, an unchanged date, or one later than
+ * local today is dropped without a call. */
+function WorkoutDateInput({
+  sessionId,
+  weekNumber,
+  stored,
+  busy,
+  onCommit,
+}: {
+  sessionId: number;
+  weekNumber: number;
+  stored: string | null;
+  busy: boolean;
+  onCommit?(sessionId: number, date: string): void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const today = localToday();
+  const commit = () => {
+    if (draft === null) return;
+    setDraft(null);
+    if (draft && draft !== stored && draft <= today) onCommit?.(sessionId, draft);
+  };
+  return (
+    <input
+      type="date"
+      className="meso-workout-date-input"
+      data-testid={`workout-date-${sessionId}`}
+      aria-label={`Workout date, week ${weekNumber}`}
+      value={draft ?? stored ?? ""}
+      max={today}
+      disabled={busy}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          commit();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          setDraft(null);
+        }
+      }}
+    />
+  );
+}
+
 /** Issue #455 phase A2: one training day's table — now also a dnd-kit
  * sortable item within the block's own day-strip SortableContext (mirrors
  * DayCard.tsx). Same no-live-transform rule as TableRow above — only
@@ -1508,18 +1557,12 @@ function TableDayBlock({
                   return (
                     <td key={week.id} className="meso-table-workout-date-cell">
                       {key in logDates && sessionId != null && (
-                        <input
-                          type="date"
-                          className="meso-workout-date-input"
-                          data-testid={`workout-date-${sessionId}`}
-                          aria-label={`Workout date, week ${week.index + 1}`}
-                          value={logDates[key] ?? ""}
-                          max={localToday()}
-                          disabled={busy}
-                          onChange={(event) => {
-                            const next = event.target.value;
-                            if (next && next !== logDates[key]) onSetWorkoutDate?.(sessionId, next);
-                          }}
+                        <WorkoutDateInput
+                          sessionId={sessionId}
+                          weekNumber={week.index + 1}
+                          stored={logDates[key] ?? null}
+                          busy={busy}
+                          onCommit={onSetWorkoutDate}
                         />
                       )}
                     </td>
