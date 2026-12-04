@@ -297,6 +297,25 @@ describe("AthletePreview", () => {
       expect(card).toHaveTextContent("+ add a line");
     });
 
+    it("stays a note card with the athlete's logged lines, no target and no empty inputs", () => {
+      const g = noteGrid((c) => {
+        c.lines = [
+          { id: 5, line: 1, text: "walked 30", athlete_authored: true },
+          { id: 6, line: 2, text: "felt fine", athlete_authored: true, entered_by_coach: true },
+        ];
+      });
+      const { container } = render(<AthletePreview grid={g} />);
+      const card = container.querySelectorAll('[data-testid="athlete-preview-exercise-card"]')[1]!;
+      expect(card).not.toHaveTextContent("target");
+      expect(card).toHaveTextContent("what you did");
+      expect([...card.querySelectorAll("input")].map((i) => i.value)).toEqual([
+        "walked 30",
+        "felt fine",
+      ]);
+      expect(card).toHaveTextContent("logged by coach");
+      expect(card).toHaveTextContent("+ add a line");
+    });
+
     it("shows tempo and rest only when set", () => {
       const g = noteGrid();
       g.days[0]!.rows[1]!.tempo = "3-1-1";
@@ -305,16 +324,13 @@ describe("AthletePreview", () => {
       expect(screen.queryByText(/rest\b/)).not.toBeInTheDocument();
     });
 
-    it("keeps the normal card when the cell has text, a coach cue, or a logged line", () => {
+    it("keeps the normal card when the cell has text or a coach cue", () => {
       for (const mutate of [
         (c: { text: string; lines: unknown[] }) => {
           c.text = "3 x 8";
         },
         (c: { text: string; lines: unknown[] }) => {
           c.lines = [{ id: 5, line: 1, text: "Easy 30 min", athlete_authored: false }];
-        },
-        (c: { text: string; lines: unknown[] }) => {
-          c.lines = [{ id: 5, line: 1, text: "walked 30", athlete_authored: true }];
         },
       ]) {
         const { container, unmount } = render(<AthletePreview grid={noteGrid(mutate)} />);

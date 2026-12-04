@@ -77,7 +77,7 @@ class TestNoteRowDetection:
 
         assert by_name(resp, "Off or walk")["note_row"] is True
 
-    def test_blank_row_with_a_logged_line_is_not(self, client):
+    def test_blank_row_with_a_logged_line_stays_a_note_row(self, client):
         s = seed_walk()
         client.force_login(s.athlete)
         assert (
@@ -87,15 +87,15 @@ class TestNoteRowDetection:
         resp = page(client, s.session)
 
         row = by_name(resp, "Off or walk")
-        assert row["note_row"] is False
+        assert row["note_row"] is True
         assert [line["text"] for line in row["sub_lines"]] == ["walked 30 min"]
 
-    def test_blank_row_with_a_logged_set_is_not(self, client):
+    def test_blank_row_with_a_logged_set_stays_a_note_row(self, client):
         s = seed_walk()
         client.force_login(s.athlete)
         assert write_cell(client, s.session, s.walk, 1, "100 x 5").status_code == 200
 
-        assert by_name(page(client, s.session), "Off or walk")["note_row"] is False
+        assert by_name(page(client, s.session), "Off or walk")["note_row"] is True
 
     def test_cleared_line_makes_it_a_note_row_again(self, client):
         s = seed_walk()
@@ -105,14 +105,16 @@ class TestNoteRowDetection:
 
         assert by_name(page(client, s.session), "Off or walk")["note_row"] is True
 
-    def test_coach_set_line_on_a_blank_row_is_not(self, client):
+    def test_coach_set_line_on_a_blank_row_stays_a_note_row(self, client):
         s = seed_walk()
         line = sub_line(s.walk, "walked 30 min", athlete_authored=True)
         line.entered_by_coach = True
         line.save(update_fields=["entered_by_coach"])
         client.force_login(s.athlete)
 
-        assert by_name(page(client, s.session), "Off or walk")["note_row"] is False
+        row = by_name(page(client, s.session), "Off or walk")
+        assert row["note_row"] is True
+        assert row["sub_lines"][0]["entered_by_coach"] is True
 
     def test_skipped_blank_cell_is_not_shown_at_all(self, client):
         s = seed_walk()

@@ -1455,25 +1455,36 @@ describe("sub-line hydration", () => {
       expect(c.noteCard(c.exercises[1])).toBe(false);
     });
 
-    it("addLine opens one input, and the card stays quiet until a line is saved", () => {
+    it("addLine opens one input, and the card stays a note card even once a line is saved", () => {
       const c = initWith([{ id: 7, text: "", note_row: true, pad_lines: 3, sub_lines: [] }]);
       const ex = c.exercises[0];
       c.addLine(ex);
       expect(ex.sub_lines).toMatchObject([{ line: 1, text: "" }]);
-      expect(c.noteCard(ex)).toBe(true);
       ex.sub_lines[0].text = "walked 30 min";
-      expect(c.noteCard(ex)).toBe(true);
       ex.sub_lines[0].savedText = "walked 30 min";
-      expect(c.noteCard(ex)).toBe(false);
+      expect(c.noteCard(ex)).toBe(true);
     });
 
-    it("a logged line or read-only set makes it an ordinary card", () => {
+    it("logged lines and read-only sets are kept, with no padding added", () => {
       const c = initWith([
         { id: 7, text: "", note_row: true, pad_lines: 3, sub_lines: [{ line: 1, text: "walked" }] },
         { id: 8, text: "", note_row: true, pad_lines: 3, logged_readonly: [{ id: 1, set_number: 1, label: "x" }] },
       ]);
-      expect(c.noteCard(c.exercises[0])).toBe(false);
-      expect(c.noteCard(c.exercises[1])).toBe(false);
+      expect(c.noteCard(c.exercises[0])).toBe(true);
+      expect(c.exercises[0].sub_lines).toHaveLength(1);
+      expect(c.exercises[1].sub_lines).toEqual([]);
+    });
+
+    it("a poll that turns a real row into a note row keeps the lines the athlete has open", () => {
+      const c = initWith([{ id: 7, text: "2 x 5", note_row: false, pad_lines: 2, sub_lines: [] }]);
+      expect(c.exercises[0].sub_lines).toHaveLength(2);
+      c.applySync({
+        sync_v: 5,
+        exercises: [{ id: 7, text: "", note_row: true, pad_lines: 2, sub_lines: [] }],
+      });
+      expect(c.exercises[0].note_row).toBe(true);
+      expect(c.noteCard(c.exercises[0])).toBe(true);
+      expect(c.exercises[0].sub_lines.length).toBeGreaterThan(0);
     });
 
     it("a poll that turns a note row into a real one pads it like a reload would", () => {

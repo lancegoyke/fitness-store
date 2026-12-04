@@ -2,8 +2,8 @@
 
 A rest day whose only row is "Off or walk" (blank prescription, no sub-lines)
 shows the athlete its name and no "target" line and no empty logging inputs.
-The one "+ add a line" control still lets them write "walked 30 min", and that
-line is there after a reload, now rendered like any logged row.
+The one "+ add a line" control still lets them write "walked 30 min"; after a
+reload the card is still a note card holding just that line.
 """
 
 import pytest
@@ -58,7 +58,6 @@ def test_note_row_is_quiet_and_can_still_be_logged(
         # Blur by tapping the session note, the way a phone user moves on.
         press(page.get_by_test_id("session-note-input"))
     assert response_info.value.ok
-    shot("after_note_row_logged")
 
     line = Prescription.objects.get(
         exercise_slot=walk.exercise_slot, week=walk.week, athlete_authored=True
@@ -67,6 +66,9 @@ def test_note_row_is_quiet_and_can_still_be_logged(
 
     page.reload()
     card = _card(page)
-    # Now an ordinary logged row: its line, then the usual empty ones.
-    expect(card.get_by_test_id("sub-line-input").first).to_have_value(WALKED)
-    expect(card).to_contain_text("target")
+    # Still a note card: the logged line, no target and no padded empty inputs.
+    expect(card.get_by_test_id("sub-line-input")).to_have_count(1)
+    expect(card.get_by_test_id("sub-line-input")).to_have_value(WALKED)
+    expect(card).not_to_contain_text("target")
+    expect(card.get_by_role("button", name="+ add a line")).to_be_visible()
+    shot("after_note_row_logged")
