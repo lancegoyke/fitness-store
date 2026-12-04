@@ -47,7 +47,7 @@
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
       <label for="meso-workout-date" class="meso-row-meta meso-mono" style="margin:0;">Workout date</label>
       <input id="meso-workout-date" type="date" data-testid="workout-date" class="meso-phone-input"
-             x-model="workoutDate" :max="dateMax" @change="dateChanged()"
+             x-model="workoutDate" :max="dateMax" @change="dateChanged()" @blur="dateBlur()"
              style="padding:5px 8px;border:1px solid var(--line);background:var(--rail);" />
       <span class="meso-row-meta" data-testid="workout-date-error" style="color:var(--warn);" x-show="dateError" x-cloak x-text="dateError"></span>
     </div>
