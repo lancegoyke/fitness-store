@@ -180,6 +180,15 @@ export interface GridRow {
   cells: Record<string, GridCell>;
 }
 
+/** #756: a session's log as the server reports it after a coach sub-line write
+ * or a workout-date change. `logged` is true when a log exists even if its
+ * `date` is null (absent on older servers: then a null date means no log). */
+export interface SessionLogState {
+  session_id: number;
+  date: string | null;
+  logged?: boolean;
+}
+
 export interface GridDay {
   session_slot_id: number;
   /** The session pk the P1 table DISPLAYS for this day column — prefers the
