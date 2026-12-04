@@ -180,6 +180,15 @@ export interface GridRow {
   cells: Record<string, GridCell>;
 }
 
+/** #756: a session's log as the server reports it after a coach sub-line write
+ * or a workout-date change. `logged` is true when a log exists even if its
+ * `date` is null (absent on older servers: then a null date means no log). */
+export interface SessionLogState {
+  session_id: number;
+  date: string | null;
+  logged?: boolean;
+}
+
 export interface GridDay {
   session_slot_id: number;
   /** The session pk the P1 table DISPLAYS for this day column — prefers the
@@ -195,6 +204,11 @@ export interface GridDay {
    * payloads: always read `session_ids[String(weeks[0].id)]` (the viewed
    * week), never the (possibly-fallback) `session_id` above. */
   session_ids: Record<string, number>;
+  /** #756: the workout date of each week's session LOG, keyed by
+   * `String(week.id)`. An entry exists ONLY for a week whose session has a
+   * log (`null` = the log has no date). Empty on templates / when nothing is
+   * logged; absent on older payloads (treat as `{}`). */
+  session_log_dates?: Record<string, string | null>;
   day_number: number;
   name: string;
   bias: string;

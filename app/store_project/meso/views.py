@@ -111,6 +111,7 @@ from .models import Unit
 from .models import Week
 from .models import WeekDelivery
 from .models import bump_plan_sync
+from .models import latest_allowed_log_date
 from .models import newest_session_logs
 from .models import read_plan_sync
 from .models import sub_line_warn_reason
@@ -2226,10 +2227,52 @@ def athlete_session_sync(request, pk):
     return JsonResponse({"ok": True, "changed": True, **payload})
 
 
+FUTURE_WORKOUT_DATE_MESSAGE = "The workout date can't be in the future."
+# A date input typed as ``11/30/26`` yields year 0026; nothing real predates this.
+EARLIEST_WORKOUT_DATE = datetime.date(2000, 1, 1)
+WORKOUT_YEAR_MESSAGE = "Check the year in the workout date."
+
+
+def _parse_workout_date(raw):
+    """A posted workout date as ``(date, error_message)`` (#756).
+
+    ``raw`` is whatever the body carried: ``None`` or ``""`` mean "no date" and
+    give ``(None, None)``. Anything else must be an ISO ``YYYY-MM-DD`` string
+    no later than ``now + 14h`` as a UTC date (``models.latest_allowed_log_date``:
+    a day that has not started anywhere on Earth) and no earlier than
+    2000-01-01 (a mistyped two-digit year reads as year 0026). Shared by the
+    athlete's log endpoint and the coach's ``session_log_date``, which refuse a
+    bad date with a 400 before writing. The athlete's cell write also calls it
+    but IGNORES a bad date instead (see ``athlete_cell_write``).
+    """
+    if raw in (None, ""):
+        return None, None
+    if not isinstance(raw, str):
+        return None, "date must be an ISO date string."
+    try:
+        parsed = datetime.date.fromisoformat(raw)
+    except ValueError:
+        return None, "date must be an ISO date (YYYY-MM-DD)."
+    if parsed < EARLIEST_WORKOUT_DATE:
+        return None, WORKOUT_YEAR_MESSAGE
+    if parsed > latest_allowed_log_date():
+        return None, FUTURE_WORKOUT_DATE_MESSAGE
+    return parsed, None
+
+
 @login_required
 @require_POST
 def athlete_log_session(request, pk):
     """Finish (or annotate) the athlete's log for a session they own.
+
+    ``{"date": "YYYY-MM-DD", "date_only": true}`` (#756) is the page's "Workout
+    date" field changing: it moves the date of the existing newest log and
+    NOTHING else (status and notes untouched; ``opened_by_coach`` is cleared
+    like any athlete post). With no log it is a no-op success that creates
+    nothing, in the shape of the blank-note no-op. A date later than ``now +
+    14h`` (UTC, see ``_parse_workout_date``) is a 400 in every form of this
+    endpoint, Finish with an explicit ``date`` included. Posts without
+    ``date_only`` behave as before.
 
     Writes the log's ``status``, ``date`` and ``notes`` and nothing else. The
     athlete's sets are typed lines saved on blur by ``athlete_cell_write``; this
@@ -2281,15 +2324,16 @@ def athlete_log_session(request, pk):
     # original date so finishing a session days later doesn't move the workout
     # (which would reorder recent-log grounding). ``explicit_date`` is None when
     # none was sent.
-    raw_date = payload.get("date")
-    explicit_date = None
-    if raw_date not in (None, ""):
-        if not isinstance(raw_date, str):
-            return HttpResponseBadRequest("date must be an ISO date string.")
-        try:
-            explicit_date = datetime.date.fromisoformat(raw_date)
-        except ValueError:
-            return HttpResponseBadRequest("date must be an ISO date (YYYY-MM-DD).")
+    explicit_date, date_error = _parse_workout_date(payload.get("date"))
+    if date_error:
+        return HttpResponseBadRequest(date_error)
+    # ``date_only`` (#756) is the athlete's workout-date field changing: it moves
+    # the existing log's date and nothing else (no status flip, notes untouched).
+    date_only = payload.get("date_only")
+    if date_only is not None and not isinstance(date_only, bool):
+        return HttpResponseBadRequest("date_only must be a boolean.")
+    if date_only and explicit_date is None:
+        return HttpResponseBadRequest("date_only needs a date.")
 
     # Present => must be a string and is saved; absent => left untouched.
     has_notes = "notes" in payload
@@ -2339,8 +2383,13 @@ def athlete_log_session(request, pk):
             # A blank note on a session with no log (typed, then erased before
             # the debounce fired) has nothing to keep: saving it would create a
             # dated PENDING log with no sets and no notes, which nothing sweeps
-            # and which skews last-trained and recent-log reads.
-            if "notes" in payload and "status" not in payload and not notes.strip():
+            # and which skews last-trained and recent-log reads. The same goes
+            # for the workout-date field changing before anything is logged
+            # (#756): the page just holds the value and sends it with the first
+            # cell write, so a date alone never mints a log.
+            if date_only or (
+                "notes" in payload and "status" not in payload and not notes.strip()
+            ):
                 return JsonResponse(
                     {
                         "ok": True,
@@ -2372,21 +2421,25 @@ def athlete_log_session(request, pk):
         # offline-queued post replayed later) would otherwise post its stale
         # "pending" and silently undo the settle. Mirrors 5a's rule that a blur
         # never downgrades a DONE log (`_upsert_parsed_set`).
-        if not (
+        if not date_only and not (
             status == SessionLog.Status.PENDING and log.status == SessionLog.Status.DONE
         ):
             log.status = status
         # Bump on every post, regardless of status — this endpoint is always a
         # real athlete action (unlike a cell blur, which fires on every focus
         # change whether or not anything changed), so there is no "untouched"
-        # case to filter out here.
-        log.last_activity_at = timezone.now()
+        # case to filter out here. The date-only form (#756) is the one
+        # exception: re-posting the date the log already has is no action.
+        if not date_only or log.date != explicit_date:
+            log.last_activity_at = timezone.now()
         if explicit_date is not None:
             log.date = explicit_date
-        elif log.date is None:  # first save (or a log never dated) → stamp today
+        elif log.date is None:
+            # first save (or a log never dated) → stamp today
             log.date = timezone.localdate()
         # else: a re-save with no date keeps the existing workout date.
-        if has_notes:
+        # ``date_only`` touches the date alone: notes are not read from it.
+        if has_notes and not date_only:
             log.notes = notes
         # Any post here (a start, a date, notes, Finish) makes the log the
         # athlete's, so a coach undo never reaps it (#719).
@@ -2533,6 +2586,13 @@ def athlete_cell_write(request, pk):
     prescription line), as is ``line`` > ``MAX_CELL_LINE``; blank text clears
     the sub-line in place.
 
+    An optional ``date`` (ISO, #756) is the workout date the log is CREATED
+    with: used only when this write creates the log, ignored when one exists,
+    and ignored (never a 400: the line is saved, the log dated today) when
+    malformed, later than ``now + 14h`` UTC or before 2000. A
+    set written to a BACKDATED log (``SessionLog.is_backdated``) still counts
+    in the records book but returns no ``new_records``: it is not news.
+
     A coach's cue (``athlete_authored=False``, non-blank) is read-only (#524):
     a post that CHANGES its text is refused with a 422 ``code: "coach_line"``
     and nothing is written; an unchanged post is a 200 no-op, and a blank
@@ -2606,6 +2666,15 @@ def athlete_cell_write(request, pk):
     token = payload.get("token")
     if token is not None and (not isinstance(token, str) or not 1 <= len(token) <= 64):
         return HttpResponseBadRequest("token must be a string of 1 to 64 characters.")
+    # #756: the page's workout-date field, used ONLY when this write creates
+    # the log; an existing log keeps its own date (a stale page must never move
+    # it). A bad date (malformed, future, before 2000) is IGNORED, never a 400:
+    # the athlete's typed line must not be refused over a date control (the
+    # field's ``max`` does not stop a typed future date, and a device with a
+    # wrong clock would have every line refused). The log is then dated today
+    # as before, and the response's ``log_date`` says which date was kept. A
+    # client that sends none (an older page, a queued write) gets today too.
+    log_date, _ignored = _parse_workout_date(payload.get("date"))
 
     # #571: whether the connection came out of the block below poisoned — a
     # savepoint's OWN rollback failed (dropped connection, a pgbouncer
@@ -2878,6 +2947,7 @@ def athlete_cell_write(request, pk):
                 cell,
                 previous_text=previous_text,
                 unit=locked_plan.unit,
+                log_date=log_date,
             )
         )
         # Bump `last_activity_at` (5b, settle.py) — but ONLY on a real edit.
@@ -2983,6 +3053,11 @@ def athlete_cell_write(request, pk):
             "ok": True,
             **extra,
             "sync_v": sync_v,
+            # The log's workout date after this write (#756), None when no log
+            # exists: the page learns that its first line created the log, and
+            # which date an already-existing log kept (the posted one is only
+            # ever used to create it).
+            "log_date": _session_log_payload(session, request.user)["date"],
             "cell": {
                 "id": cell.pk,
                 "exercise_slot_id": slot.pk,
@@ -3073,6 +3148,7 @@ def _upsert_parsed_set(
     previous_text="",
     unit=None,
     by_coach=False,
+    log_date=None,
 ):
     """Parse ``cell``'s just-committed text and upsert its derivative ``LoggedSet``.
 
@@ -3087,12 +3163,18 @@ def _upsert_parsed_set(
     left at its default ``PENDING`` status, and an existing log's status is
     never touched here, so a DONE log is never downgraded.
 
+    ``log_date`` (#756) is the workout date a NEW log is created with (None =
+    today). It is only read when this call creates the log; an existing log
+    keeps its date.
+
     Returns the list of ``personal_records.NewRecord``s this upsert unlocks
     (§7) — computed off the same, now-PENDING-inclusive ``new_records_in``
     the coach's results read, so a blur can surface an optimistic 🎉 on the
     line that earned it, without waiting for DONE. Always
-    ``[]`` when nothing beat the live best, or when the guard below caught an
-    error.
+    ``[]`` when nothing beat the live best, when the guard below caught an
+    error, or when the log is BACKDATED (#756): a set entered for a day that was
+    already over everywhere still counts in the records book with its real
+    date, but it is not news, so it fires no toast.
 
     **Tolerance guard (non-negotiable):** ``cell.save`` already committed the
     raw text before this runs. The entire parse+upsert (including the
@@ -3204,7 +3286,7 @@ def _upsert_parsed_set(
                 log = SessionLog.objects.create_for_pair(
                     session,
                     athlete,
-                    date=timezone.localdate(),
+                    date=log_date or timezone.localdate(),
                     # A coach action created it: it holds no set a coach action could
                     # ever delete, and the athlete's next edit clears the flag.
                     opened_by_coach=bool(by_coach),
@@ -3528,7 +3610,7 @@ def _upsert_parsed_set(
             # `created.pk` filter alone therefore matched every time, and simply
             # focusing and leaving a PR-winning cell re-fired the 🎉 for work
             # already celebrated. A blur is only news if the values moved.
-            if created is not None and not unchanged:
+            if created is not None and not unchanged and not log.is_backdated:
                 new_records = [
                     r for r in new_records_in(log) if r.logged_set_id == created.pk
                 ]
@@ -3899,7 +3981,14 @@ def manifest_webmanifest(request):
 #     server now ignores, so installed clients need a fresh cache namespace.
 # v17: the athlete home gains the Training log link and the read-only
 #     `/meso/me/log/` pages (#700), which the worker never stores (online only).
-PWA_CACHE_VERSION = "meso-pwa-v17"
+# v18: the session page gains the "Workout date" field and meso_athlete.js
+#     sends `date` with every cell write and a date-only post on change (#756).
+#     A cached page and logger would have no field, so lines typed from them
+#     would all be dated today; activation drops them.
+# v19: the workout-date field commits after a short debounce or on blur and
+#     checks the date client-side (#756); a cached logger would post on every
+#     intermediate date of a typed year.
+PWA_CACHE_VERSION = "meso-pwa-v19"
 
 
 @require_GET
@@ -6362,6 +6451,28 @@ def prescription_skip(request, plan_id, pk):
     return JsonResponse({"ok": True, "history": serialize_plan_history(plan)})
 
 
+def _session_log_payload(session, athlete):
+    """The designer's ``session_log`` for one day's session (#756).
+
+    ``{"session_id", "logged", "date"}``: ``logged`` says whether a log exists
+    for the athlete and ``date`` is its date (None when it has none), so "no
+    log" and "a log whose date is NULL" can be told apart. The designer shows or
+    hides its workout-date control from a write's own response. ``None`` when
+    there is no athlete or no live session (a template, a row with no live
+    day). Reads the newest log by the shared rule (``models.newest_session_logs``).
+    """
+    if athlete is None or session is None:
+        return None
+    rows = list(
+        newest_session_logs(session, athlete).values_list("date", flat=True)[:1]
+    )
+    return {
+        "session_id": session.pk,
+        "logged": bool(rows),
+        "date": rows[0].isoformat() if rows and rows[0] else None,
+    }
+
+
 @login_required
 @require_POST
 def cell_line_write(request, plan_id, slot_id):
@@ -6555,6 +6666,8 @@ def cell_line_write(request, plan_id, slot_id):
                     "history": serialize_plan_history(plan),
                     "sync_v": read_plan_sync(plan.pk),
                 }
+                if (replayed_log := _session_log_payload(session, athlete)) is not None:
+                    body["session_log"] = replayed_log
                 if prior.line != line:
                     body["relocated_from"] = line
                 return JsonResponse(body)
@@ -6613,15 +6726,16 @@ def cell_line_write(request, plan_id, slot_id):
         ):
             # Unchanged text on the athlete's own line: the designer re-posts a
             # cell it merely focused. Nothing to record, nothing to write.
-            return JsonResponse(
-                {
-                    "ok": True,
-                    "cell": _coach_cell_payload(existing, slot, week),
-                    "grid_cell": serializers.grid_cell_for(slot, week),
-                    "history": serialize_plan_history(plan),
-                    "sync_v": read_plan_sync(plan.pk),
-                }
-            )
+            unchanged_body = {
+                "ok": True,
+                "cell": _coach_cell_payload(existing, slot, week),
+                "grid_cell": serializers.grid_cell_for(slot, week),
+                "history": serialize_plan_history(plan),
+                "sync_v": read_plan_sync(plan.pk),
+            }
+            if (log_now := _session_log_payload(session, athlete)) is not None:
+                unchanged_body["session_log"] = log_now
+            return JsonResponse(unchanged_body)
 
         was_coach_set = existing is not None and existing.is_coach_set
 
@@ -6740,6 +6854,10 @@ def cell_line_write(request, plan_id, slot_id):
         # The stamp after this write's own bump, read in the same transaction
         # (#709 PR 2): the designer records it against this cell (#718).
         sync_v = read_plan_sync(plan.pk)
+        # #756: the day's log date as this write left it (a blanked set may have
+        # reaped the log it opened), so the designer shows or hides its
+        # workout-date control without a reload.
+        session_log = _session_log_payload(session, athlete)
     body = {
         "ok": True,
         "cell": _coach_cell_payload(cell, slot, week),
@@ -6747,6 +6865,8 @@ def cell_line_write(request, plan_id, slot_id):
         "history": serialize_plan_history(plan),
         "sync_v": sync_v,
     }
+    if session_log is not None:
+        body["session_log"] = session_log
     if relocated_from is not None:
         body["relocated_from"] = relocated_from
     return JsonResponse(body)
@@ -6763,6 +6883,130 @@ def _coach_cell_payload(cell, slot, week):
         "athlete_authored": cell.athlete_authored,
         "entered_by_coach": cell.entered_by_coach,
     }
+
+
+def _log_date_refusal(plan, user):
+    """The refusal ``session_log_date`` owes for this plan row, or None.
+
+    One helper, called twice: once on the unlocked read (cheap early refusal)
+    and again on the Plan row once it is locked, which is the one that counts.
+    """
+    if not plan.is_editable_by(user):
+        return _coach_message_error("You do not own this plan.", 403)
+    if not billing_access.can_edit_plan(plan):
+        return _coach_message_error(
+            "You're over your plan's athlete limit. Re-subscribe or end a "
+            "relationship to keep editing.",
+            402,
+            over_limit=True,
+        )
+    if plan.status == Plan.Status.ARCHIVED:
+        # An archived program is read-only history: its logs are not the
+        # coach's to re-date (nor the athlete's, see ``_athlete_session_or_404``).
+        return _coach_message_error("This program is archived.", 409)
+    if plan.athlete is None:
+        return _coach_message_error("Only a client's program has logged workouts.", 409)
+    return None
+
+
+def _coach_message_error(message, status, **extra):
+    """A coach-side JSON error carrying both ``error`` and a readable ``message``."""
+    return JsonResponse(
+        {"ok": False, "error": message, "message": message, **extra}, status=status
+    )
+
+
+@login_required
+@require_POST
+def session_log_date(request, plan_id, pk):
+    """Move the workout date of the athlete's log for one session (#756).
+
+    Body ``{"date": "YYYY-MM-DD"}``. The coach who types an athlete's sets
+    from the designer dates them here: ``_upsert_parsed_set`` stamps a new log
+    with today, and a coach backfilling a spreadsheet needs it in the past.
+
+    Same gate as ``cell_line_write``: the coach's own editable plan (not over
+    the seat limit), live session of that plan, and a plan with an athlete (a
+    template has no log). Every error is JSON with a readable ``message``. The
+    date is validated first (``_parse_workout_date``: ISO, not in the future);
+    a past date is always fine.
+
+    Locks Plan then Session (the app-wide order), then moves the date on the
+    NEWEST log for ``(session, plan.athlete)``. No log is a 409 and creates
+    nothing: a date alone never mints a log (the empty-PENDING-log invariant).
+    ``status`` and ``opened_by_coach`` are untouched, no ``PlanAction`` is
+    written (it is not a plan edit, and undo must never move athlete data), and
+    ``last_activity_at`` plus the live-sync stamp move only when the date
+    actually changed, so a re-post is a quiet no-op. The date can turn the log
+    BACKDATED, which is what lets the short settle period apply.
+    """
+    plan = Plan.objects.select_related("relationship").filter(pk=plan_id).first()
+    if plan is None:
+        return _coach_message_error("Unknown plan.", 404)
+    refusal = _log_date_refusal(plan, request.user)
+    if refusal is not None:
+        return refusal
+    try:
+        payload = json.loads(request.body or "{}")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return _coach_message_error("Malformed JSON.", 400)
+    if not isinstance(payload, dict):
+        return _coach_message_error("Expected a JSON object.", 400)
+    new_date, date_error = _parse_workout_date(payload.get("date"))
+    if date_error is None and new_date is None:
+        date_error = "A date is required."
+    if date_error:
+        return _coach_message_error(date_error, 400)
+
+    with transaction.atomic():
+        # LOCK ORDER (#588): Plan, then Session, like every athlete/coach log write.
+        # The checks above ran on an unlocked read, and a relationship end that
+        # archives the plan can commit while this request waits for the lock:
+        # judge the FRESHLY LOCKED row, with the very same checks.
+        plan = (
+            Plan.objects.select_for_update(no_key=True)
+            .select_related("relationship")
+            .filter(pk=plan.pk)
+            .first()
+        )
+        if plan is None:
+            return _coach_message_error("Unknown plan.", 404)
+        refusal = _log_date_refusal(plan, request.user)
+        if refusal is not None:
+            return refusal
+        athlete = plan.athlete
+        session = (
+            Session.objects.select_for_update(of=("self",))
+            .filter(
+                pk=pk,
+                week__mesocycle__plan=plan,
+                deleted_at__isnull=True,
+                week__deleted_at__isnull=True,
+            )
+            .first()
+        )
+        if session is None:
+            return _coach_message_error("Unknown session.", 404)
+        log = newest_session_logs(session, athlete).first()
+        if log is None:
+            return _coach_message_error("Nothing is logged for this day yet.", 409)
+        if log.date != new_date:
+            SessionLog.objects.filter(pk=log.pk).update(
+                date=new_date, last_activity_at=timezone.now()
+            )
+            _touch_plan(plan)
+        sync_v = read_plan_sync(plan.pk)
+    return JsonResponse(
+        {
+            "ok": True,
+            "session_log": {
+                "session_id": session.pk,
+                "logged": True,
+                "date": new_date.isoformat(),
+            },
+            "sync_v": sync_v,
+        }
+    )
 
 
 @login_required

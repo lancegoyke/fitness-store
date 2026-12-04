@@ -2095,3 +2095,395 @@ describe("focus survives a remote merge (#709 PR 2)", () => {
     expect(screen.getByTestId("cell-line-100-2")).toHaveFocus();
   });
 });
+
+// #756: the coach's "Workout date" control (session log date).
+describe("setWorkoutDate (#756)", () => {
+  const withLog = (date: string | null = "2026-11-20") =>
+    grid({ days: [day({ session_log_dates: { "1": date } })] });
+  const logDates = (r: { current: ReturnType<typeof useGrid> }) => r.current.grid?.days[0]?.session_log_dates;
+
+  it("optimistically sets the date, POSTs {date}, and settles on the server's date", async () => {
+    const { result } = setup(withLog());
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      res({ ok: true, session_log: { session_id: 11, date: "2026-11-18" }, sync_v: 5 }),
+    ) as unknown as typeof fetch;
+
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+    });
+    expect(logDates(result)).toEqual({ "1": "2026-11-18" });
+    const [url, opts] = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0]!;
+    expect(url).toBe("/meso/api/plan/7/session/11/log-date/");
+    expect(opts.method).toBe("POST");
+    expect(opts.headers["X-CSRFToken"]).toBe("tok");
+    expect(sentBody()).toEqual({ date: "2026-11-18" });
+    await waitFor(() => expect(logDates(result)).toEqual({ "1": "2026-11-18" }));
+  });
+
+  it("settles on the date the server returns when it differs", async () => {
+    const { result } = setup(withLog());
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      res({ ok: true, session_log: { session_id: 11, date: "2026-11-17" }, sync_v: 5 }),
+    ) as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+    });
+    await waitFor(() => expect(logDates(result)).toEqual({ "1": "2026-11-17" }));
+  });
+
+  it("restores the previous date and surfaces the server's message on failure", async () => {
+    const { result } = setup(withLog());
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      res({ ok: false, message: "The workout date can't be in the future." }, false, 400),
+    ) as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "2099-01-01");
+    });
+    await waitFor(() => expect(result.current.saveError).toBe("The workout date can't be in the future."));
+    expect(logDates(result)).toEqual({ "1": "2026-11-20" });
+  });
+
+  it("restores the previous date on a network failure", async () => {
+    const { result } = setup(withLog());
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    globalThis.fetch = vi.fn().mockRejectedValue(new Error("offline")) as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+    });
+    await waitFor(() => expect(result.current.saveError).toBeTruthy());
+    expect(logDates(result)).toEqual({ "1": "2026-11-20" });
+  });
+
+  it("does not POST for an empty or unchanged date", () => {
+    const { result } = setup(withLog());
+    globalThis.fetch = vi.fn() as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "");
+      result.current.setWorkoutDate(11, "2026-11-20");
+    });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("a sub-line write answer with session_log.date makes the date appear", async () => {
+    const { result } = setup(); // no session_log_dates at all
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      res({ ok: true, session_log: { session_id: 11, date: "2026-12-04" }, sync_v: 3 }),
+    ) as unknown as typeof fetch;
+    act(() => {
+      result.current.writeCellLine(9, 1, 1, "100 x 5");
+    });
+    await waitFor(() => expect(logDates(result)).toEqual({ "1": "2026-12-04" }));
+  });
+
+  it("a sub-line write answer with session_log.date null removes the date", async () => {
+    const { result } = setup(withLog());
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      res({ ok: true, session_log: { session_id: 11, date: null }, sync_v: 3 }),
+    ) as unknown as typeof fetch;
+    act(() => {
+      result.current.writeCellLine(9, 1, 1, "");
+    });
+    await waitFor(() => expect(logDates(result)).toEqual({}));
+  });
+
+  it("a sub-line write answer without session_log changes nothing", async () => {
+    const { result } = setup(withLog());
+    globalThis.fetch = vi.fn().mockResolvedValue(res({ ok: true, sync_v: 3 })) as unknown as typeof fetch;
+    act(() => {
+      result.current.writeCellLine(9, 1, 1, "RPE 8");
+    });
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(logDates(result)).toEqual({ "1": "2026-11-20" });
+  });
+});
+
+// #756 adversarial round 1: ordering, in-flight polls, and the `logged` flag.
+describe("workout date: stale answers, polls and `logged` (#756)", () => {
+  const dated = (date: string | null, v = 10) =>
+    grid({ sync_v: v, days: [day({ session_log_dates: { "1": date } })] });
+  const logDates = (r: { current: ReturnType<typeof useGrid> }) => r.current.grid?.days[0]?.session_log_dates;
+  const deferred = () => {
+    let resolve!: (v: unknown) => void;
+    const promise = new Promise((r) => (resolve = r));
+    return { promise, resolve };
+  };
+
+  it("a delayed older sub-line answer does not overwrite a newer date", async () => {
+    const { result } = setup(dated("2026-12-04"));
+    const cellWrite = deferred();
+    globalThis.fetch = vi.fn((url: string) =>
+      url.includes("/cell/")
+        ? cellWrite.promise
+        : Promise.resolve(res({ ok: true, session_log: { session_id: 11, date: "2026-11-20" }, sync_v: 12 })),
+    ) as unknown as typeof fetch;
+    act(() => {
+      result.current.writeCellLine(9, 1, 1, "RPE 8");
+    });
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-20");
+    });
+    await waitFor(() => expect(logDates(result)).toEqual({ "1": "2026-11-20" }));
+    act(() => {
+      result.current.applyRemoteGrid(dated("2026-11-20", 12));
+    });
+    await act(async () => {
+      cellWrite.resolve(
+        res({ ok: true, session_log: { session_id: 11, date: "2026-12-04", logged: true }, sync_v: 11 }),
+      );
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(logDates(result)).toEqual({ "1": "2026-11-20" });
+  });
+
+  it("a poll that lands while a date request is in flight does not advance the applied version, so a failed request heals", async () => {
+    const { result } = setup(dated("2026-11-20"));
+    const dateReq = deferred();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    globalThis.fetch = vi.fn(() => dateReq.promise) as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+    });
+    act(() => {
+      result.current.applyRemoteGrid(dated("2026-11-19", 11)); // someone else saved 11-19
+    });
+    expect(logDates(result)).toEqual({ "1": "2026-11-18" }); // optimistic value held
+    expect(result.current.getSyncV()).toBe(10); // the held date's stamp is not claimed
+    await act(async () => {
+      dateReq.resolve(res({ ok: false, message: "nope" }, false, 400));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    act(() => {
+      result.current.applyRemoteGrid(dated("2026-11-19", 11));
+    });
+    expect(logDates(result)).toEqual({ "1": "2026-11-19" });
+    expect(result.current.getSyncV()).toBe(11);
+  });
+
+  const answer = (session_log: Record<string, unknown>) => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      res({ ok: true, session_log, sync_v: 20 }),
+    ) as unknown as typeof fetch;
+  };
+
+  it("logged: true with a null date keeps an undated log's control", async () => {
+    const { result } = setup(dated(null));
+    answer({ session_id: 11, date: null, logged: true });
+    act(() => {
+      result.current.writeCellLine(9, 1, 1, "RPE 8");
+    });
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(logDates(result)).toEqual({ "1": null });
+  });
+
+  it("logged: true with a null date adds an entry for a newly undated log", async () => {
+    const { result } = setup();
+    answer({ session_id: 11, date: null, logged: true });
+    act(() => {
+      result.current.writeCellLine(9, 1, 1, "RPE 8");
+    });
+    await waitFor(() => expect(logDates(result)).toEqual({ "1": null }));
+  });
+
+  it("logged: false removes the entry even when a date is present", async () => {
+    const { result } = setup(dated("2026-11-20"));
+    answer({ session_id: 11, date: null, logged: false });
+    act(() => {
+      result.current.writeCellLine(9, 1, 1, "");
+    });
+    await waitFor(() => expect(logDates(result)).toEqual({}));
+  });
+});
+
+// #756 adversarial round 2: overlapping date requests and the server-confirmed
+// value a failure restores to.
+describe("workout date: one request at a time, restore to confirmed (#756)", () => {
+  const dated = (date: string | null, v = 10) =>
+    grid({ sync_v: v, days: [day({ session_log_dates: { "1": date } })] });
+  const logDates = (r: { current: ReturnType<typeof useGrid> }) => r.current.grid?.days[0]?.session_log_dates;
+  const deferred = () => {
+    let resolve!: (v: unknown) => void;
+    const promise = new Promise((r) => (resolve = r));
+    return { promise, resolve };
+  };
+  const ok = (date: string, v: number) =>
+    res({ ok: true, session_log: { session_id: 11, logged: true, date }, sync_v: v });
+  const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+  const bodies = () =>
+    (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.map((c) => JSON.parse((c[1] as RequestInit).body as string));
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  it("a corrected date queued behind a failing request wins: the row ends on the correction", async () => {
+    const { result } = setup(dated("2026-11-20"));
+    const a = deferred();
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => a.promise)
+      .mockResolvedValueOnce(ok("2026-11-18", 11)) as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "0026-11-18");
+    });
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+    });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1); // never two at once
+    await act(async () => {
+      a.resolve(res({ ok: false, message: "The workout date is too far in the past." }, false, 400));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(2));
+    await flush();
+    act(() => {
+      result.current.applyRemoteGrid(dated("2026-11-18", 11));
+    });
+    expect(logDates(result)).toEqual({ "1": "2026-11-18" });
+    expect(result.current.saveError).toBe("The workout date is too far in the past.");
+    expect(bodies()).toEqual([{ date: "0026-11-18" }, { date: "2026-11-18" }]);
+  });
+
+  it("a failure restores the date the server holds (delivered by a poll), not a stale snapshot", async () => {
+    const { result } = setup(dated("2026-11-20"));
+    const a = deferred();
+    globalThis.fetch = vi.fn(() => a.promise) as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+    });
+    act(() => {
+      result.current.applyRemoteGrid(dated("2026-11-19", 11)); // another session of the app saved 11-19
+    });
+    await act(async () => {
+      a.resolve(res({ ok: false, message: "nope" }, false, 400));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(logDates(result)).toEqual({ "1": "2026-11-19" });
+    expect(result.current.saveError).toBe("nope");
+  });
+
+  it("a second call during flight sends exactly one more request, with the latest value", async () => {
+    const { result } = setup(dated("2026-11-20"));
+    const a = deferred();
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => a.promise)
+      .mockResolvedValueOnce(ok("2026-11-16", 12)) as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+      result.current.setWorkoutDate(11, "2026-11-17");
+      result.current.setWorkoutDate(11, "2026-11-16");
+    });
+    expect(logDates(result)).toEqual({ "1": "2026-11-16" }); // optimistic: the latest
+    await act(async () => {
+      a.resolve(ok("2026-11-18", 11));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalledTimes(2));
+    await flush();
+    expect(bodies()).toEqual([{ date: "2026-11-18" }, { date: "2026-11-16" }]);
+    expect(logDates(result)).toEqual({ "1": "2026-11-16" });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("exposes the session as pending only while its request is in flight", async () => {
+    const { result } = setup(dated("2026-11-20"));
+    const a = deferred();
+    globalThis.fetch = vi.fn(() => a.promise) as unknown as typeof fetch;
+    expect(result.current.pendingWorkoutDates.has(11)).toBe(false);
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+    });
+    expect(result.current.pendingWorkoutDates.has(11)).toBe(true);
+    await act(async () => {
+      a.resolve(ok("2026-11-18", 11));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(result.current.pendingWorkoutDates.has(11)).toBe(false);
+  });
+
+  const Harness = ({ initialGrid }: { initialGrid: MesoGrid }) => {
+    const g = useGrid({ planId: 7, csrf: "tok", initialGrid });
+    return (
+      <MesoTable
+        grid={g.grid}
+        busy={g.busy}
+        onPatchCell={vi.fn()}
+        onWriteCellLine={vi.fn()}
+        onPatchRowColumns={vi.fn()}
+        onRenameExercise={vi.fn()}
+        onRenameDay={vi.fn()}
+        onAddExercise={vi.fn()}
+        onRemoveExercise={vi.fn()}
+        onAddDay={vi.fn()}
+        onRemoveDay={vi.fn()}
+        onAddWeek={vi.fn()}
+        onRemoveWeek={vi.fn()}
+        onSkipCell={vi.fn()}
+        onFillAcrossWeeks={vi.fn()}
+        onAddExerciseThisWeek={vi.fn()}
+        onSetWorkoutDate={g.setWorkoutDate}
+        pendingWorkoutDates={g.pendingWorkoutDates}
+      />
+    );
+  };
+
+  it.each([
+    ["success", () => ok("2026-11-18", 11)],
+    ["failure", () => res({ ok: false, message: "nope" }, false, 400)],
+  ])("the input is disabled while its request is pending, and re-enabled after %s", async (_name, answer) => {
+    const a = deferred();
+    globalThis.fetch = vi.fn(() => a.promise) as unknown as typeof fetch;
+    render(<Harness initialGrid={dated("2026-11-20")} />);
+    const input = screen.getByTestId("workout-date-11") as HTMLInputElement;
+    expect(input).not.toBeDisabled();
+    fireEvent.change(input, { target: { value: "2026-11-18" } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(screen.getByTestId("workout-date-11")).toBeDisabled());
+    await act(async () => {
+      a.resolve(answer());
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await waitFor(() => expect(screen.getByTestId("workout-date-11")).not.toBeDisabled());
+  });
+});
+
+// #756 adversarial round 3: a poll that lands during the request stamps the session.
+describe("workout date: a poll's stamp outranks the request's older answer (#756)", () => {
+  it("a delayed older success does not overwrite a date a poll delivered while the request was in flight", async () => {
+    const dated = (date: string, v: number) =>
+      grid({ sync_v: v, days: [day({ session_log_dates: { "1": date } })] });
+    const { result } = setup(dated("2026-12-04", 10));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let resolve!: (v: unknown) => void;
+    globalThis.fetch = vi.fn(() => new Promise((r) => (resolve = r))) as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+    });
+    act(() => {
+      result.current.applyRemoteGrid(dated("2026-11-19", 12)); // another client saved 11-19
+    });
+    expect(result.current.grid?.days[0]?.session_log_dates).toEqual({ "1": "2026-11-18" }); // optimistic kept
+    await act(async () => {
+      resolve(
+        res({ ok: true, session_log: { session_id: 11, logged: true, date: "2026-11-18" }, sync_v: 11 }),
+      );
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(result.current.grid?.days[0]?.session_log_dates).toEqual({ "1": "2026-11-19" });
+    expect(result.current.pendingWorkoutDates.has(11)).toBe(false);
+    expect(result.current.saveError).toBeNull();
+  });
+});
+
+describe("showSaveError (#756)", () => {
+  it("surfaces a message in the save-error banner state", () => {
+    const { result } = setup();
+    act(() => {
+      result.current.showSaveError("The workout date can't be in the future.");
+    });
+    expect(result.current.saveError).toBe("The workout date can't be in the future.");
+  });
+});

@@ -299,6 +299,9 @@ export function DesignerRoot() {
                 busy={gridState.busy}
                 onPatchCell={gridState.patchCell}
                 onWriteCellLine={gridState.writeCellLine}
+                onSetWorkoutDate={gridState.setWorkoutDate}
+                pendingWorkoutDates={gridState.pendingWorkoutDates}
+                onWorkoutDateError={gridState.showSaveError}
                 onPatchRowColumns={gridState.patchRowColumns}
                 onRenameExercise={gridState.renameExercise}
                 onRenameDay={gridState.renameDay}

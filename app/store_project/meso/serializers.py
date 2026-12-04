@@ -1326,6 +1326,19 @@ def serialize_mesocycle_grid(mesocycle, sync_v=None):
         plan.athlete,
     )
 
+    # #756: each logged session's workout date, one query for the whole block
+    # (only when the plan has an athlete AND some session is logged). Keyed by
+    # session id; a session with no log is simply absent, so the designer can
+    # tell "no log" (hide the control) from "log with no date" (null).
+    log_date_by_session = {}
+    if newest_log_ids:
+        for log_session_id, log_date in models.SessionLog.objects.filter(
+            pk__in=list(newest_log_ids.values())
+        ).values_list("session_id", "date"):
+            log_date_by_session[log_session_id] = (
+                log_date.isoformat() if log_date else None
+            )
+
     exercise_slots = list(
         models.ExerciseSlot.objects.filter(
             session_slot_id__in=slot_ids, deleted_at__isnull=True
@@ -1409,6 +1422,15 @@ def serialize_mesocycle_grid(mesocycle, sync_v=None):
                 "session_ids": {
                     str(week_id): session_pk
                     for week_id, session_pk in sessions_by_slot.get(slot.pk, {}).items()
+                },
+                # The workout date of this plan's athlete's log for each week's
+                # session of the day (#756): ``{week_id: "YYYY-MM-DD" | null}``,
+                # an entry ONLY for a session that has a log (the newest, by
+                # the rule above). Empty on a template.
+                "session_log_dates": {
+                    str(week_id): log_date_by_session[session_pk]
+                    for week_id, session_pk in sessions_by_slot.get(slot.pk, {}).items()
+                    if session_pk in log_date_by_session
                 },
                 "day_number": slot.day_number,
                 "name": slot.name,

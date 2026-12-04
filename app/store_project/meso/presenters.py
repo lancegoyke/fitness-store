@@ -438,7 +438,7 @@ def profile_program(link, working_plan):
     # the delivered plan's.
     goal = (working_plan.goal if working_plan else "") or plan.goal
     recency = (
-        "No sessions yet" if last_log is None else _relative_when(last_log.created_at)
+        "No sessions yet" if last_log is None else _relative_when(last_log.effective_at)
     )
     return {
         "athlete": {
@@ -861,7 +861,7 @@ def roster_activity(coach, *, limit=8):
                 "kind": "log",
                 "text": f"logged {session_label}",
                 "note": _note_preview(log.notes),
-                "when": _relative_when(log.created_at),
+                "when": _relative_when(log.effective_at),
             }
         )
     return events
@@ -2582,6 +2582,10 @@ def athlete_session(session, athlete, sync_v=None):
         "sync_v": sync_v,
         "progress_label": progress_label(progress["logged"], progress["prescribed"]),
         "notes": log.notes if log else "",
+        # The log's workout date (#756), ISO, or None with no log (or no date):
+        # the page's "Workout date" field shows it, falling back to the
+        # browser's own today.
+        "date": log.date.isoformat() if log and log.date else None,
         "notes_max": MAX_SESSION_NOTES,
         "log_url": reverse("meso:athlete_log_session", kwargs={"pk": session.pk}),
         # Where the logger persists a manually-entered 1RM (Phase 2) — server-side
@@ -2688,6 +2692,8 @@ def athlete_log_payload(session_ctx):
         "sync_v": session_ctx["sync_v"],
         # The one session-level note (#524) and its character cap.
         "notes": session_ctx["notes"],
+        # The workout date (#756): the live-sync poll refreshes the field from it.
+        "date": session_ctx["date"],
         "notes_max": session_ctx["notes_max"],
         # The unit lets the %1RM helper render a suggested bar load (S2 Phase 2b).
         "unit": session_ctx["unit"],

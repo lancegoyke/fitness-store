@@ -87,6 +87,30 @@ function notifyTourRefresh() {
   }
 }
 
+// The browser's own calendar day as YYYY-MM-DD: the "Workout date" field's
+// default and its `max` (#756). Local, not UTC: an athlete in the evening is
+// still on their own day while the server's clock may already be on the next.
+function localToday() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+}
+
+// The earliest workout date the server accepts (and the message it answers
+// with), and its message for a later one: the same checks run here first, so a
+// typo never costs a request (#756). A date input typed as `11/30/26` yields
+// the year 0026, so the floor catches a two-digit year.
+const EARLIEST_WORKOUT_DATE = "2000-01-01";
+const WORKOUT_YEAR_MESSAGE = "Check the year in the workout date.";
+const WORKOUT_FUTURE_MESSAGE = "The workout date can't be in the future.";
+
+// Browsers fire `change` on a date input for every intermediate valid date
+// while a year is typed (0002, 0020, 0202, 2026): the commit waits this long
+// after the last one (a blur commits at once).
+const DATE_COMMIT_MS = 700;
+const DATE_UNSAVED_NOTICE =
+  "Date not saved yet. It will save when you tap Finish session.";
+
 // The athlete's freeform sub-line stack per exercise is capped at this many
 // lines (matches the server's MAX_CELL_LINE) so `addLine` can't fabricate an
 // unbounded stack.
@@ -213,6 +237,23 @@ function createLogger() {
     _ownEntries: {}, // ids of the outbox entries this page wrote or restored
     _flushing: null, // the flush pass in progress, if any
     _flushAgain: false, // a flush was asked for mid-pass; run one more
+    // The "Workout date" field (#756), as ONE invariant. `workoutDate` is the
+    // raw field; `_dateCommitted` is the value it last committed (debounced, or
+    // on blur, and validated); `_logDate` is the last date the SERVER confirmed
+    // for the log (null = no log). The athlete has a PENDING CHOICE iff
+    // `_datePending()`: with a log, `_dateCommitted !== _logDate`; with none,
+    // `_dateChosen` (a real choice, not the untouched "today" default; it is
+    // recomputed only in `_applyServerDate`). Every answer that can store or
+    // reveal the date goes through `_reconcileDate`; date-only posts run one at
+    // a time (`_dateInFlight`), the last committed choice winning.
+    workoutDate: "",
+    dateMax: "",
+    dateError: "",
+    _dateCommitted: "",
+    _logDate: null,
+    _dateChosen: false,
+    _dateTimer: null, // the debounce handle of a typed date not yet committed
+    _dateInFlight: null, // the date-only send loop, if one is running
     notes: "", // the athlete's note to their coach for the whole session
     notesMax: 2000,
     _notesSavedText: "", // the note as the server last confirmed it
@@ -256,6 +297,11 @@ function createLogger() {
       this.exercises = data.exercises || [];
       this.applyProgress(data.progress);
       this.notes = data.notes || "";
+      this.dateMax = localToday();
+      this._logDate = typeof data.date === "string" && data.date ? data.date : null;
+      this._dateCommitted = this._logDate || this.dateMax;
+      this.workoutDate = this._dateCommitted;
+      this._dateChosen = false;
       this.notesMax = data.notes_max || 2000;
       this.syncV = Number.isInteger(data.sync_v) ? data.sync_v : null;
       this.syncUrl =
@@ -702,7 +748,217 @@ function createLogger() {
         this.notes = data.notes;
         this._notesSavedText = data.notes;
       }
+      // The workout date (#756), under the same newer-answer rule as status and
+      // notes, through the one reconcile every date answer uses.
+      // A date set aside (a date post is in flight) counts as deferred, so the
+      // stamp stays and the next poll delivers it again.
+      if (logFresh && (typeof data.date === "string" || data.date === null)) {
+        if (this._reconcileDate(data.date)) deferred = true;
+      }
       return deferred;
+    },
+
+    // The "Workout date" field changed (#756). A date input fires `change` for
+    // every intermediate valid date while a year is typed, so this only starts
+    // (or restarts) a short wait; `commitDate` runs when it ends, or at once on
+    // blur (`dateBlur`).
+    dateChanged() {
+      if (this._dateTimer) clearTimeout(this._dateTimer);
+      this._dateTimer = setTimeout(() => {
+        this._dateTimer = null;
+        this.commitDate();
+      }, DATE_COMMIT_MS);
+    },
+
+    // Blur: commit a pending typed date now. Nothing pending, nothing to do.
+    // With nothing pending it returns the date-only post still in flight, if
+    // any, so whatever sends a date next (Finish) can wait for it (#756).
+    dateBlur() {
+      if (!this._dateTimer) return this._dateInFlight || Promise.resolve();
+      clearTimeout(this._dateTimer);
+      this._dateTimer = null;
+      return this.commitDate();
+    },
+
+    // Why `value` can't be a workout date, checked here before holding or
+    // posting it (the server checks again): "" when it can.
+    _dateProblem(value) {
+      if (value < EARLIEST_WORKOUT_DATE) return WORKOUT_YEAR_MESSAGE;
+      if (value > localToday()) return WORKOUT_FUTURE_MESSAGE;
+      return "";
+    },
+
+    // The typed date is final: validate it (a bad one goes back to the
+    // committed value with its message, no request), make it the committed
+    // value, and let the send loop carry it if a log exists. With no log it is
+    // just held, and rides along with the first cell write.
+    commitDate() {
+      const next = this.workoutDate;
+      this.dateError = "";
+      if (!next) {
+        // A cleared field has no date to send: back to what it was.
+        this.workoutDate = this._dateCommitted;
+        return this._dateInFlight || Promise.resolve();
+      }
+      const problem = next === this._dateCommitted ? "" : this._dateProblem(next);
+      if (problem) {
+        this.dateError = problem;
+        this.workoutDate = this._dateCommitted;
+        return this._dateInFlight || Promise.resolve();
+      }
+      this._dateCommitted = next;
+      this._dateChosen = true;
+      return this._pumpDate();
+    },
+
+    // Whether the athlete has a choice the server has not stored (see the
+    // invariant above).
+    _datePending() {
+      if (!this._dateCommitted) return false;
+      if (this._logDate === null) return this._dateChosen;
+      return this._dateCommitted !== this._logDate;
+    },
+
+    // Every answer that can store or reveal the log's date comes through here:
+    // a date-only post, Finish, a replayed log post, a note save, a cell write's
+    // `log_date`, the sync poll. While a date post is in flight its own answer
+    // is the one that counts, so any other is set aside.
+    // Returns true when the answer was set aside AND differs from the date
+    // the page holds: the poll must not advance its stamp past it.
+    _reconcileDate(serverDate) {
+      const known = typeof serverDate === "string" && serverDate ? serverDate : null;
+      if (this._dateInFlight) return known !== this._logDate;
+      this._applyServerDate(known);
+      return false;
+    },
+
+    // Take `known` as the server's confirmed date. With no pending choice the
+    // field follows it (a coach's change, a log that just appeared); with one,
+    // the field stays and the choice is sent (or, if it IS the confirmed date,
+    // it is stored and no longer pending). Judged against the OLD `_logDate`,
+    // before it is replaced.
+    _applyServerDate(known) {
+      this._adoptServerDate(known);
+      // The "not saved yet" notice goes as soon as nothing is pending.
+      if (this.dateError === DATE_UNSAVED_NOTICE && !this._datePending()) {
+        this.dateError = "";
+      }
+    },
+
+    _adoptServerDate(known) {
+      const wasPending = this._datePending();
+      this._logDate = known;
+      if (known === null) return;
+      if (!wasPending || this._dateCommitted === known) {
+        this._dateCommitted = known;
+        this._dateChosen = false;
+        if (!this._dateTimer) this.workoutDate = known;
+        return;
+      }
+      this._pumpDate();
+    },
+
+    // Whether a date-only post may go out now: a log to move, and a choice the
+    // server lacks. Never while Finish is out (it carries the date itself).
+    _canSendDate() {
+      return (
+        this._logDate !== null &&
+        !!this.logUrl &&
+        !this.saving &&
+        this._datePending()
+      );
+    },
+
+    // Start the send loop unless one is running (at most ONE date post is ever
+    // in flight; a choice made meanwhile is picked up by the running loop).
+    // Resolves when the loop ends, so Finish can wait for it.
+    _pumpDate() {
+      if (this._dateInFlight) return this._dateInFlight;
+      if (!this._canSendDate()) return Promise.resolve();
+      const run = this._sendPending().finally(() => {
+        if (this._dateInFlight === run) this._dateInFlight = null;
+      });
+      this._dateInFlight = run;
+      return run;
+    },
+
+    // Send the committed value while it differs from the confirmed one: the
+    // last choice wins, intermediate ones are never sent. A failure ends the
+    // loop with the choice still pending, for Finish or the next commit.
+    async _sendPending() {
+      while (this._canSendDate()) {
+        const outcome = await this._postDate(this._dateCommitted);
+        if (outcome !== "stored") return;
+      }
+    },
+
+    // One date-only post: "stored" (and the answer reconciled), "refused" (the
+    // server read it and said no: the field goes back to its confirmed date
+    // with the message) or "failed" (the network or a 5xx: still pending).
+    async _postDate(next) {
+      this._markActive();
+      let res;
+      try {
+        res = await postJson(
+          this.logUrl,
+          { date: next, date_only: true },
+          this.csrf,
+        );
+      } catch (netErr) {
+        this.dateError = DATE_UNSAVED_NOTICE;
+        return "failed";
+      }
+      if (res.redirected || isRetryableStatus(res.status)) {
+        this.dateError = DATE_UNSAVED_NOTICE;
+        return "failed";
+      }
+      if (!res.ok) {
+        let message = "";
+        if (res.status === 400) {
+          try {
+            message = (await res.text()).trim();
+          } catch (e) {
+            message = "";
+          }
+        }
+        this.dateError =
+          message && message.length < 200
+            ? message
+            : "Couldn\u2019t change the date.";
+        this._dateCommitted = this._logDate;
+        this._dateChosen = false;
+        if (!this._dateTimer) this.workoutDate = this._logDate;
+        return "refused";
+      }
+      let stored = next;
+      try {
+        const data = await res.json();
+        this._adoptLogV(data && data.sync_v);
+        if (data && data.log && typeof data.log.date === "string") {
+          stored = data.log.date;
+        }
+      } catch (e) {
+        this._adoptLogV(undefined);
+      }
+      this._applyServerDate(stored);
+      return "stored";
+    },
+
+    // The date a cell write carries. With no choice and no log the field shows
+    // the default "today", which must be the day of the WRITE: a page left
+    // open overnight (a PWA) would otherwise date today's first line
+    // yesterday. So that default is recomputed here, and the field and its
+    // `max` follow. Otherwise it is the committed value (never a half-typed one).
+    _dateForWrite() {
+      // No field yet (the page has not initialised): no date to send.
+      if (!this._dateCommitted) return "";
+      if (this._logDate === null && !this._dateChosen && !this._dateTimer) {
+        const today = localToday();
+        this.dateMax = today;
+        this._dateCommitted = today;
+        this.workoutDate = today;
+      }
+      return this._dateCommitted;
     },
 
     // The exercise whose input holds focus (a sub-line or the 1RM), as its id
@@ -880,7 +1136,12 @@ function createLogger() {
       // Reflect the intended status locally right away so the UI is responsive
       // whether the request lands now or after a sync.
       this.status = "done";
+      // A date still debouncing is committed first (#756), so Finish carries it.
+      await this.dateBlur();
       const payload = { status: "done" };
+      // The date only when the athlete changed the field in this page view
+      // (#756): a stale page must never overwrite a date the coach set.
+      if (this._datePending()) payload.date = this._dateCommitted;
       // Written ahead, like a line (#527): the wait below can take a while on
       // bad wifi, and leaving the page meanwhile must not lose the finish. The
       // flush leaves this entry to finish(), which takes it out once it lands.
@@ -980,6 +1241,7 @@ function createLogger() {
         // Only a reply we could read says the server has this write.
         if (ahead) this.settleLog(payload);
         this._adoptLogV(data.sync_v);
+        this._reconcileDate(data.log.date);
         this.status = data.log.status;
         this.statusBeforeQueued = ""; // the server has this write; nothing to put back
         this.applyProgress(data.progress);
@@ -998,6 +1260,9 @@ function createLogger() {
         if (ahead) this.settleLog(payload);
       } finally {
         this.saving = false;
+        // A choice made while Finish was out was held back (the loop does not
+        // run during it): send it now.
+        this._pumpDate();
       }
     },
 
@@ -1192,7 +1457,7 @@ function createLogger() {
       // typed lines, with its `sets`) is superseded as it always was.
       const carried = earlier.map((i) => {
         const kept = {};
-        for (const key of ["status", "notes"]) {
+        for (const key of ["status", "notes", "date"]) {
           if (key in i.body) kept[key] = i.body[key];
         }
         return kept;
@@ -1437,6 +1702,9 @@ function createLogger() {
       if (item.url === this.logUrl) {
         this.settleLog(item.body);
         this._adoptLogV(data.sync_v);
+        if (data.log && typeof data.log.date === "string") {
+          this._reconcileDate(data.log.date);
+        }
       } else {
         this.dropEntry(item);
         return "saved";
@@ -1737,6 +2005,9 @@ function createLogger() {
       // text typed since (its key holds a different value now).
       this.settleLog(body);
       this._adoptLogV(data.sync_v);
+      if (data.log && typeof data.log.date === "string") {
+        this._reconcileDate(data.log.date);
+      }
       this._notesSavedText = text;
       this._notesDirty = this.notes !== text;
       // Deliberately NOT `data.log.status`: the reply carries the log's
@@ -1807,6 +2078,9 @@ function createLogger() {
       const busy = (this._lineSavesRunning[key] || 0) > 0;
       if (!busy && !this._lineNeedsSending(entry, text, ex.id, line)) return;
       const body = { exercise_id: ex.id, line, text };
+      // The date the line was typed with (#756): a queued write keeps it.
+      const typedWith = this._dateForWrite();
+      if (typedWith) body.date = typedWith;
       // `new` only when the server surely holds nothing here: with an earlier
       // save still running it may already hold that text, and a replay flagged
       // `new` would file a correction on another line as a second set.
@@ -1886,6 +2160,10 @@ function createLogger() {
       // `_writeAheadOnBlur`); a replay carries the flag it was queued with.
       let newLine = false;
       let token = "";
+      // The workout date this write was typed with (#756): the field as it is
+      // for a fresh save, what the outbox entry holds for a replay (an entry
+      // from before this existed has none and gets the server's today).
+      let date = "";
       if (fromQueue) {
         // Send what the queue holds for this cell NOW. A blur that ran first
         // may already have saved newer text and dropped the entry; replaying
@@ -1893,6 +2171,7 @@ function createLogger() {
         sent = this.queuedCell(ex.id, line);
         if (!sent) return "skipped";
         text = sent.body.text;
+        if (typeof sent.body.date === "string") date = sent.body.date;
         newLine = sent.body.new === true;
         if (newLine && typeof sent.body.token === "string" && sent.body.token) {
           token = sent.body.token;
@@ -1921,7 +2200,9 @@ function createLogger() {
         if (!entry.newToken) entry.newToken = makeToken();
         token = entry.newToken;
       }
+      if (!fromQueue) date = this._dateForWrite();
       const body = { exercise_id: ex.id, line, text };
+      if (date) body.date = date;
       if (newLine) {
         body.new = true;
         if (token) body.token = token;
@@ -1994,6 +2275,19 @@ function createLogger() {
       // whose `as_of` is older than the one already shown.
       this.applyProgress(data.progress);
       this._adoptWriteV(ex.id, data.sync_v);
+      // This write may have created the log, dated as sent (#756): learn it.
+      // When the log already existed the server ignored our date and says its
+      // own, which then shows.
+      // Only from an answer no older than what a poll already applied: a
+      // delayed one would put back a date the coach has since moved. An answer
+      // with no usable stamp keeps the old behaviour.
+      const fresh =
+        !Number.isInteger(data.sync_v) ||
+        this.syncV === null ||
+        data.sync_v >= this.syncV;
+      if (fresh && (typeof data.log_date === "string" || data.log_date === null)) {
+        this._reconcileDate(data.log_date);
+      }
       // Checked after the last await: a merge may have renumbered or dropped
       // this entry while the body was being read, and then this reply says
       // nothing about it.

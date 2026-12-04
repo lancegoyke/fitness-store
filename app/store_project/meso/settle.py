@@ -23,6 +23,10 @@ workout is finished" as the athlete tapping a button.
    DONE;
 3. ``last_activity_at <= now - MESO_SETTLE_QUIET_HOURS`` (bumped by both
    athlete write paths on a real edit — see their own docstrings/comments);
+   a BACKDATED log (#756, ``SessionLog.is_backdated``: a workout entered for a
+   day that was already over) uses the much shorter
+   ``MESO_SETTLE_BACKDATED_QUIET_MINUTES`` (60) instead — nobody is mid-workout
+   on a past day, so the 24h wait protects nothing;
 4. is the **newest** log for its ``(session, athlete)`` pair, by
    ``-created_at`` — the same rule every read site already uses
    (``SessionLog.objects.filter(session=..., athlete=...).order_by
@@ -63,6 +67,7 @@ from django.conf import settings
 from django.db import transaction
 from django.db.models import Exists
 from django.db.models import OuterRef
+from django.db.models import Q
 from django.db.models import Subquery
 from django.utils import timezone
 
@@ -75,8 +80,10 @@ from .models import LoggedSet
 from .models import Plan
 from .models import Session
 from .models import SessionLog
+from .models import backdated_q
 from .models import bump_plan_sync
 from .models import newest_session_logs
+from .models import not_backdated_q
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +93,17 @@ def quiet_period():
     return timedelta(hours=settings.MESO_SETTLE_QUIET_HOURS)
 
 
-def settleable_logs(cutoff):
+def backdated_quiet_period():
+    """The short quiet period for a BACKDATED log (#756)."""
+    return timedelta(minutes=settings.MESO_SETTLE_BACKDATED_QUIET_MINUTES)
+
+
+def _backdated_cutoff_for(cutoff):
+    """The backdated cutoff matching ``cutoff`` (same ``now``), when none is given."""
+    return cutoff + quiet_period() - backdated_quiet_period()
+
+
+def settleable_logs(cutoff, *, backdated_cutoff=None):
     """PENDING logs quiet since ``cutoff`` that are their pair's newest, with sets.
 
     ``Exists``/``Subquery`` rather than joins + ``distinct``: a join against
@@ -104,25 +121,42 @@ def settleable_logs(cutoff):
     data) would sort ambiguously here, and this query could pick a
     different one of the pair than those other reads do, settling a log the
     athlete-facing surfaces never treat as current.
+
+    ``cutoff`` is ``now - quiet_period()`` for an ordinary log;
+    ``backdated_cutoff`` (default: the same ``now``'s
+    ``now - backdated_quiet_period()``) applies to a BACKDATED log instead
+    (#756). ``settle_log`` re-checks with the same two cutoffs.
     """
+    if backdated_cutoff is None:
+        backdated_cutoff = _backdated_cutoff_for(cutoff)
     newest_pk_for_pair = newest_session_logs(
         OuterRef("session"), OuterRef("athlete")
     ).values("pk")[:1]
     has_a_logged_set = LoggedSet.objects.filter(session_log=OuterRef("pk"))
-    return SessionLog.objects.filter(
-        status=SessionLog.Status.PENDING,
-        last_activity_at__lte=cutoff,
-        pk=Subquery(newest_pk_for_pair),
-    ).filter(Exists(has_a_logged_set))
+    quiet_enough = (backdated_q() & Q(last_activity_at__lte=backdated_cutoff)) | (
+        not_backdated_q() & Q(last_activity_at__lte=cutoff)
+    )
+    return (
+        SessionLog.objects.filter(
+            status=SessionLog.Status.PENDING,
+            pk=Subquery(newest_pk_for_pair),
+        )
+        .filter(quiet_enough)
+        .filter(Exists(has_a_logged_set))
+    )
 
 
-def settle_log(pk, *, cutoff):
+def settle_log(pk, *, cutoff, backdated_cutoff=None):
     """Settle one candidate log to DONE if it's still settleable under the lock.
 
     Returns whether it actually settled. See the module docstring for the
     lock contract and why every rule is re-checked here rather than trusted
-    from the caller's candidate list.
+    from the caller's candidate list. ``cutoff``/``backdated_cutoff`` are the
+    same pair ``settleable_logs`` takes; the one that applies is chosen by the
+    log's own ``is_backdated`` as read under the lock.
     """
+    if backdated_cutoff is None:
+        backdated_cutoff = _backdated_cutoff_for(cutoff)
     with transaction.atomic():
         lock_ids = (
             SessionLog.objects.filter(pk=pk)
@@ -178,7 +212,10 @@ def settle_log(pk, *, cutoff):
             return False
         if log.status != SessionLog.Status.PENDING:
             return False
-        if log.last_activity_at > cutoff:
+        # The quiet period that applies is the log's own, read under the lock: a
+        # coach moving the date back since the candidate list was built changes
+        # which one it is, and must agree with `settleable_logs` (#756).
+        if log.last_activity_at > (backdated_cutoff if log.is_backdated else cutoff):
             return False
         if not log.sets.exists():
             return False
@@ -227,12 +264,18 @@ def settle_quiet_logs(now=None):
     transaction) precisely so one bad log's failure — caught here, not inside
     ``settle_log`` — can never wedge the rest of an hourly run.
     """
-    cutoff = (now or timezone.now()) - quiet_period()
-    pks = list(settleable_logs(cutoff).values_list("pk", flat=True))
+    now = now or timezone.now()
+    cutoff = now - quiet_period()
+    backdated_cutoff = now - backdated_quiet_period()
+    pks = list(
+        settleable_logs(cutoff, backdated_cutoff=backdated_cutoff).values_list(
+            "pk", flat=True
+        )
+    )
     settled = 0
     for pk in pks:
         try:
-            if settle_log(pk, cutoff=cutoff):
+            if settle_log(pk, cutoff=cutoff, backdated_cutoff=backdated_cutoff):
                 settled += 1
         except Exception:
             logger.exception("meso settle: failed to settle SessionLog %s", pk)

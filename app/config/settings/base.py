@@ -367,6 +367,11 @@ MESO_SANDBOX_TTL_HOURS = int(os.environ.get("MESO_SANDBOX_TTL_HOURS", "48"))
 # least one logged set (typed or structured) sits with no athlete activity
 # before the hourly sweep promotes it to DONE. See SessionLog.last_activity_at.
 MESO_SETTLE_QUIET_HOURS = int(os.environ.get("MESO_SETTLE_QUIET_HOURS", "24"))
+# #756: a BACKDATED log (a workout entered for a day that was already over) is
+# not in-progress work, so it settles after this many quiet MINUTES instead.
+MESO_SETTLE_BACKDATED_QUIET_MINUTES = int(
+    os.environ.get("MESO_SETTLE_BACKDATED_QUIET_MINUTES", "60")
+)
 # Sandbox abuse controls (Phase 2). Each ``/meso/demo/`` visit mints real DB
 # rows, so entry is bounded two ways: a per-IP creation rate (cache-counted,
 # rolling hour) and a global cap on live sandboxes (the hourly expiry sweep

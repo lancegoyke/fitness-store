@@ -23,7 +23,7 @@
 // every structural verb so a double-click can't race two refetches.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiPost, apiPostResult } from "../lib/api";
-import type { CellLine, GridCell, GridDay, GridHistory, GridRow, GridWeek, MesoGrid } from "../lib/api";
+import type { CellLine, SessionLogState, GridCell, GridDay, GridHistory, GridRow, GridWeek, MesoGrid } from "../lib/api";
 
 export type Id = number | string;
 
@@ -364,6 +364,27 @@ function reapplyWrites(
   return next;
 }
 
+/** #756: the (weekKey) under which `sessionId` sits in `day.session_ids`. */
+function weekKeyOfSession(day: GridDay, sessionId: number): string | undefined {
+  return Object.keys(day.session_ids).find((k) => day.session_ids[k] === sessionId);
+}
+
+/** #756: set (a string or null) or remove (`undefined`) one session's entry in
+ * its day's `session_log_dates`. Returns the same grid when nothing matches. */
+function withSessionLogDate(grid: MesoGrid, sessionId: number, date: string | null | undefined): MesoGrid {
+  let hit = false;
+  const days = grid.days.map((day) => {
+    const key = weekKeyOfSession(day, sessionId);
+    if (key === undefined) return day;
+    hit = true;
+    const dates = { ...(day.session_log_dates ?? {}) };
+    if (date === undefined) delete dates[key];
+    else dates[key] = date;
+    return { ...day, session_log_dates: dates };
+  });
+  return hit ? { ...grid, days } : grid;
+}
+
 function mapCell(
   grid: MesoGrid,
   exerciseSlotId: Id,
@@ -406,6 +427,18 @@ export function useGrid(options: UseGridOptions) {
   const appliedVRef = useRef<number | undefined>(
     typeof initialGrid?.sync_v === "number" ? initialGrid.sync_v : undefined,
   );
+  // #756: the same guards for a session's log date (keyed by session id): the
+  // sync_v of the last answer adopted for it, and date POSTs not yet answered.
+  const logDateVRef = useRef<Map<number, number>>(new Map());
+  const logDateInflightRef = useRef<Map<number, number>>(new Map());
+  // The date (or null = undated log, undefined = no log) the SERVER last
+  // confirmed per session: from every applied grid, and every version-checked
+  // `session_log` answer. A failed date request restores to this, never to a
+  // snapshot taken when it was sent. `queuedDateRef`: the latest date asked for
+  // while a request for that session was in flight (sent when it settles).
+  const confirmedDateRef = useRef<Map<number, string | null | undefined>>(new Map());
+  const queuedDateRef = useRef<Map<number, string>>(new Map());
+  const [pendingWorkoutDates, setPendingWorkoutDates] = useState<ReadonlySet<number>>(new Set());
   const recordAdoptedV = (key: string, v: unknown) => {
     if (typeof v !== "number") return;
     const cur = adoptedVRef.current.get(key);
@@ -438,6 +471,32 @@ export function useGrid(options: UseGridOptions) {
     setSaveError(SAVE_ERROR_MESSAGE);
   }, []);
   const dismissSaveError = useCallback(() => setSaveError(null), []);
+  /** Show a message in the same banner (a refusal made before any request). */
+  const showSaveError = useCallback((message: string) => setSaveError(message), []);
+
+  // #756: apply a `session_log: {session_id, date, logged?}` answer. For a
+  // sub-line write (`fromLineWrite`) `logged` decides add/remove (an old server
+  // without it: a null date means no log); the log-date endpoint always keeps
+  // the entry. An answer older than the newest one recorded for the session, or
+  // than a grid already applied, is dropped: it would put back a stale date.
+  // Returns false only when it dropped a stale answer.
+  const adoptSessionLog = useCallback((data: Record<string, any> | null, fromLineWrite: boolean): boolean => {
+    const sl = data?.session_log as SessionLogState | undefined;
+    if (!sl || typeof sl.session_id !== "number") return true;
+    const v = data?.sync_v;
+    if (typeof v === "number") {
+      const cur = logDateVRef.current.get(sl.session_id);
+      if (cur !== undefined && v < cur) return false;
+      if (appliedVRef.current !== undefined && v < appliedVRef.current) return false;
+      logDateVRef.current.set(sl.session_id, v);
+    }
+    const date: string | null = typeof sl.date === "string" ? sl.date : null;
+    const logged = typeof sl.logged === "boolean" ? sl.logged : date !== null;
+    const next = fromLineWrite && !logged ? undefined : date;
+    confirmedDateRef.current.set(sl.session_id, next);
+    setGrid((prev) => (prev ? withSessionLogDate(prev, sl.session_id, next) : prev));
+    return true;
+  }, []);
 
   // Per-cell UI (notices, refusal drafts, retry marks), keyed by cellUiKey.
   const [cellUi, setCellUi] = useState<Record<string, CellUiState>>({});
@@ -557,7 +616,45 @@ export function useGrid(options: UseGridOptions) {
         phases: fetchedGrid.phases,
         mesocycle: fetchedGrid.mesocycle,
         weeks: fetchedGrid.weeks,
-        days: fetchedGrid.days.map((day) => ({
+        days: fetchedGrid.days.map((fetchedDay) => {
+          // #756: keep a local log date that is newer than (or still awaiting)
+          // the fetched grid, the same rule as a cell's adopted stamp.
+          let day = fetchedDay;
+          for (const [wk, sid] of Object.entries(fetchedDay.session_ids)) {
+            if ((logDateVRef.current.get(sid) ?? -1) > gv) continue; // an older grid than an adopted answer
+            const fd = fetchedDay.session_log_dates;
+            confirmedDateRef.current.set(sid, fd && wk in fd ? fd[wk] : undefined);
+            // Its stamp too, held back or not: an older answer must not outrank it.
+            if (v !== undefined && v > (logDateVRef.current.get(sid) ?? -1)) logDateVRef.current.set(sid, v);
+          }
+          const localDay = prev?.days.find((d) => d.session_slot_id === fetchedDay.session_slot_id);
+          if (localDay) {
+            for (const [wk, sid] of Object.entries(fetchedDay.session_ids)) {
+              const held =
+                (logDateInflightRef.current.get(sid) ?? 0) > 0 || (logDateVRef.current.get(sid) ?? -1) > gv;
+              if (!held) continue;
+              const dates = { ...(day.session_log_dates ?? {}) };
+              const hasLocal = !!localDay.session_log_dates && wk in localDay.session_log_dates;
+              // A request still unanswered: the fetched date is not adopted, so
+              // don't claim its stamp either (the next poll re-delivers it, which
+              // is what heals a request that then fails).
+              if ((logDateInflightRef.current.get(sid) ?? 0) > 0) {
+                const fetchedHas = !!day.session_log_dates && wk in day.session_log_dates;
+                if (
+                  hasLocal !== fetchedHas ||
+                  (hasLocal && localDay.session_log_dates![wk] !== day.session_log_dates![wk])
+                ) {
+                  suppressed = true;
+                }
+              }
+              if (hasLocal) {
+                dates[wk] = localDay.session_log_dates![wk]!;
+              } else delete dates[wk];
+              day = { ...day, session_log_dates: dates };
+            }
+          }
+          return day;
+        }).map((day) => ({
           ...day,
           rows: day.rows.map((fetchedRow) => {
             const localRow = findRow(prev, fetchedRow.exercise_slot_id);
@@ -859,6 +956,7 @@ export function useGrid(options: UseGridOptions) {
         const rest = (unsavedRef.current.get(key) ?? []).filter((w) => w.placed !== write.placed);
         unsavedRef.current.set(key, rest);
         adopt(data.grid_cell);
+        adoptSessionLog(data, true);
         adoptGridHistory(data as GridHistoryCarrier);
         patchCellUi(key, (cur) => {
           let next: CellUiState = {
@@ -918,7 +1016,7 @@ export function useGrid(options: UseGridOptions) {
       // 5xx, another non-ok status, or a 200 whose body is unreadable.
       markUnsaved(new Error("Request failed: " + result.status), "Cell line write failed");
     },
-    [planId, csrf, adoptGridHistory, patchCellUi, addRefusal, reportFailure, setGrid],
+    [planId, csrf, adoptGridHistory, adoptSessionLog, patchCellUi, addRefusal, reportFailure, setGrid],
   );
 
   const enqueueCellWrite = useCallback(
@@ -965,6 +1063,84 @@ export function useGrid(options: UseGridOptions) {
       enqueueCellWrite(exerciseSlotId, weekId, write);
     },
     [enqueueCellWrite, patchCellUi, setGrid, touch],
+  );
+
+  /** #756: move a session's log to the day the workout really happened.
+   * Optimistic; settles on the server's date. One request per session at a
+   * time: a call made while one is in flight is queued (last wins) and sent
+   * when it settles. On failure the row returns to the date the SERVER last
+   * confirmed and the server's message shows in the save-error banner. An
+   * empty or unchanged date is ignored. */
+  const setWorkoutDate = useCallback(
+    (sessionId: number, date: string) => {
+      if (!date) return;
+      let local: string | null | undefined;
+      for (const day of gridRef.current?.days ?? []) {
+        const key = weekKeyOfSession(day, sessionId);
+        if (key !== undefined && day.session_log_dates && key in day.session_log_dates) {
+          local = day.session_log_dates[key];
+        }
+      }
+      if (local === undefined) return;
+      const inflight = (logDateInflightRef.current.get(sessionId) ?? 0) > 0;
+      if (!inflight && local === date) return;
+      touch();
+      setGrid((prev) => (prev ? withSessionLogDate(prev, sessionId, date) : prev));
+      if (inflight) {
+        queuedDateRef.current.set(sessionId, date);
+        return;
+      }
+      if (!confirmedDateRef.current.has(sessionId)) confirmedDateRef.current.set(sessionId, local);
+      bump(logDateInflightRef.current, sessionId, 1);
+      setPendingWorkoutDates((prev) => new Set(prev).add(sessionId));
+      const run = async () => {
+        let sending = date;
+        for (;;) {
+          let failed = false;
+          let dropped = false; // answered, but stale: the confirmed date stands
+          try {
+            const result = await apiPostResult(
+              `/meso/api/plan/${planId}/session/${sessionId}/log-date/`,
+              { date: sending },
+              csrf,
+            );
+            const data =
+              result.data && typeof result.data === "object" ? (result.data as Record<string, any>) : null;
+            if (result.ok && data) {
+              dropped = !adoptSessionLog(data, false);
+            } else {
+              failed = true;
+              console.error("Workout date change failed", result.status);
+              setSaveError(typeof data?.message === "string" && data.message ? data.message : SAVE_ERROR_MESSAGE);
+            }
+          } catch (err) {
+            failed = true;
+            reportFailure("Workout date change failed", err);
+          }
+          const confirmed = confirmedDateRef.current.get(sessionId);
+          const queued = queuedDateRef.current.get(sessionId);
+          queuedDateRef.current.delete(sessionId);
+          if (queued !== undefined && queued !== confirmed) {
+            sending = queued;
+            continue;
+          }
+          if (failed || dropped || queued !== undefined) {
+            setGrid((prev) => (prev ? withSessionLogDate(prev, sessionId, confirmed) : prev));
+          }
+          break;
+        }
+        bump(logDateInflightRef.current, sessionId, -1);
+        setPendingWorkoutDates((prev) => {
+          const next = new Set(prev);
+          next.delete(sessionId);
+          return next;
+        });
+      };
+      const write = run();
+      pendingWritesRef.current.add(write);
+      write.finally(() => pendingWritesRef.current.delete(write));
+    },
+    [planId, csrf, adoptSessionLog, reportFailure, touch],
   );
 
   /** Re-send a line whose write never reached the server (same write,
@@ -1261,12 +1437,15 @@ export function useGrid(options: UseGridOptions) {
     renameDay,
     renameExercise,
     writeCellLine,
+    setWorkoutDate,
+    pendingWorkoutDates,
     retryCellLine,
     dismissCellNotice,
     discardRefusal,
     cellUi,
     saveError,
     dismissSaveError,
+    showSaveError,
     patchRowColumns,
     addExercise,
     removeExercise,
