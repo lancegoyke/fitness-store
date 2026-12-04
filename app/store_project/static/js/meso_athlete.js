@@ -2278,7 +2278,14 @@ function createLogger() {
       // This write may have created the log, dated as sent (#756): learn it.
       // When the log already existed the server ignored our date and says its
       // own, which then shows.
-      if (typeof data.log_date === "string" || data.log_date === null) {
+      // Only from an answer no older than what a poll already applied: a
+      // delayed one would put back a date the coach has since moved. An answer
+      // with no usable stamp keeps the old behaviour.
+      const fresh =
+        !Number.isInteger(data.sync_v) ||
+        this.syncV === null ||
+        data.sync_v >= this.syncV;
+      if (fresh && (typeof data.log_date === "string" || data.log_date === null)) {
         this._reconcileDate(data.log_date);
       }
       // Checked after the last await: a merge may have renumbered or dropped
