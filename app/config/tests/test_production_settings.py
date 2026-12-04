@@ -1,0 +1,52 @@
+"""The production settings module must import cleanly.
+
+The suite runs on ``config.settings.test``, so nothing else ever imports
+``config.settings.production``. That module calls ``sentry_sdk.init()`` at
+import time: when sentry-sdk 3 dropped ``send_default_pii``, the import raised
+``TypeError`` (the whole site would fail to boot) while every test still passed.
+This imports the module in a fresh interpreter with placeholder env vars, so a
+dependency bump that breaks production startup fails CI instead.
+"""
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+SETTINGS_DIR = Path(__file__).resolve().parents[1] / "settings"
+APP_DIR = SETTINGS_DIR.parents[1]
+
+
+def _required_env_vars():
+    names = set()
+    for path in SETTINGS_DIR.glob("*.py"):
+        names.update(re.findall(r'get_env_var\(\s*"([A-Z0-9_]+)"', path.read_text()))
+    return names
+
+
+def test_production_settings_import_and_init_sentry():
+    env = {k: v for k, v in os.environ.items() if not k.startswith("DJANGO_")}
+    env.update(dict.fromkeys(_required_env_vars(), "placeholder"))
+    env.update(
+        DJANGO_SETTINGS_MODULE="config.settings.production",
+        SECRET_KEY="placeholder",
+        ALLOWED_HOSTS="example.com",
+        # A syntactically valid DSN so sentry_sdk.init() validates its options
+        # the way it does on the box. Nothing is sent: no event is captured.
+        SENTRY_DSN="https://public@o0.ingest.sentry.io/0",
+        SENTRY_AGENT_HINTS="0",
+    )
+    code = (
+        "import django; django.setup(); import sentry_sdk; "
+        "assert sentry_sdk.get_client().is_active(), 'sentry not initialised'"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=APP_DIR,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]

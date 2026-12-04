@@ -54,10 +54,13 @@ LOGGING = {
 
 # Error monitoring [Sentry]
 
+# sentry-sdk 3 removed `send_default_pii`; its `data_collection` defaults
+# already attach user info (what send_default_pii=True enabled) and scrub
+# auth/token/session-like keys. Passing the old option raises TypeError at
+# import, which would take the whole site down on boot.
 sentry_sdk.init(
     dsn=os.environ.get("SENTRY_DSN", ""),
     integrations=[DjangoIntegration()],
-    send_default_pii=True,
 )
 
 # Analytics (#509)
