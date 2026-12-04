@@ -153,7 +153,9 @@ class TestNoteRowSurfaces:
         client.force_login(s.athlete)
         url = reverse("meso:athlete_session_sync", kwargs={"pk": s.session.pk})
 
-        resp = client.get(url, {"v": -1})
+        type(s.plan).objects.filter(pk=s.plan.pk).update(sync_version=5)
+
+        resp = client.get(url, {"v": 1})
 
         (row,) = resp.json()["exercises"]
         assert row["note_row"] is True

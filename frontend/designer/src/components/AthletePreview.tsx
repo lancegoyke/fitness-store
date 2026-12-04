@@ -160,6 +160,47 @@ export function AthletePreview({
                 if (!taken.has(n)) emptyLines.push(n);
               }
               const placeholder = athletePlaceholder(exercise.text);
+              // A blank row with no cue and nothing logged is a note (#763), as on
+              // the athlete's page: name, note, tempo/rest if set, and one
+              // "+ add a line" — no target line and no empty inputs.
+              if (!exercise.text.trim() && sub.length === 0) {
+                const meta = [
+                  note,
+                  exercise.tempo?.trim() ? `tempo ${exercise.tempo.trim()}` : "",
+                  exercise.rest?.trim() ? `rest ${exercise.rest.trim()}` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                return (
+                  <div
+                    key={exercise.id}
+                    className="meso-phone-exercise"
+                    data-testid="athlete-preview-exercise-card"
+                  >
+                    <div className="meso-phone-exercise-head">
+                      <div className="meso-phone-exercise-name">{exercise.name}</div>
+                      {meta && (
+                        <div
+                          className="meso-mono meso-phone-exercise-target"
+                          data-testid={`athlete-note-row-meta-${exercise.id}`}
+                        >
+                          {meta}
+                        </div>
+                      )}
+                    </div>
+                    <div className="meso-phone-exercise-log">
+                      <button
+                        type="button"
+                        className="meso-btn meso-btn--ghost"
+                        style={{ padding: "4px 8px", fontSize: 12 }}
+                        disabled
+                      >
+                        + add a line
+                      </button>
+                    </div>
+                  </div>
+                );
+              }
               return (
                 <div
                   key={exercise.id}

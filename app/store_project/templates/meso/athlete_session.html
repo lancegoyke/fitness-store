@@ -49,7 +49,15 @@
       <div class="meso-card" data-testid="exercise-card" style="margin-bottom:12px;overflow:hidden;">
         <div style="padding:11px 16px 9px;border-bottom:1px solid var(--line-2);">
           <div style="font-size:14px;font-weight:700;letter-spacing:-0.01em;" x-text="ex.name"></div>
-          <div class="meso-row-meta meso-mono">target <span x-text="ex.target"></span><template x-if="ex.note"><span> · <span x-text="ex.note"></span></span></template></div>
+          {% comment %} #763: a blank coach row with nothing logged on it ("Off or walk") is a
+             quiet note — its name, the coach's note, tempo/rest if set — not a "target —"
+             card. `noteCard` goes false once a line is saved, as a reload would show. {% endcomment %}
+          <template x-if="!noteCard(ex)">
+            <div class="meso-row-meta meso-mono">target <span x-text="ex.target"></span><template x-if="ex.note"><span> · <span x-text="ex.note"></span></span></template></div>
+          </template>
+          <template x-if="noteCard(ex) && noteCardMeta(ex)">
+            <div class="meso-row-meta meso-mono" data-testid="note-row-meta" x-text="noteCardMeta(ex)"></div>
+          </template>
           <template x-if="isPercentLift(ex)">
             <div style="display:flex;align-items:center;gap:8px;margin-top:7px;flex-wrap:wrap;">
               <span class="meso-badge meso-badge--accent">%1RM</span>
@@ -64,7 +72,9 @@
           </template>
         </div>
         <div style="padding:9px 16px 11px;">
-          <div class="meso-row-meta meso-mono" style="margin-bottom:6px;">what you did<span data-testid="logged-as-hint" x-show="ex.logged_as && ex.logged_as.length" x-cloak style="color:var(--dim);margin-left:8px;" x-text="(ex.logged_as_mixed ? 'partly logged as ' : 'logged as ') + (ex.logged_as || []).join(', ')"></span></div>
+          <template x-if="!ex.note_row || ex.sub_lines.length || (ex.logged_readonly || []).length">
+            <div class="meso-row-meta meso-mono" style="margin-bottom:6px;">what you did<span data-testid="logged-as-hint" x-show="ex.logged_as && ex.logged_as.length" x-cloak style="color:var(--dim);margin-left:8px;" x-text="(ex.logged_as_mixed ? 'partly logged as ' : 'logged as ') + (ex.logged_as || []).join(', ')"></span></div>
+          </template>
           {% comment %} Sets logged before typed lines were the only way (or whose line a
              coach has since rewritten): history, shown as text and never posted. {% endcomment %}
           <template x-for="r in (ex.logged_readonly || [])" :key="r.id">

@@ -67,5 +67,6 @@ def test_note_row_is_quiet_and_can_still_be_logged(
 
     page.reload()
     card = _card(page)
-    expect(card.get_by_test_id("sub-line-input")).to_have_count(1)
-    expect(card.get_by_test_id("sub-line-input")).to_have_value(WALKED)
+    # Now an ordinary logged row: its line, then the usual empty ones.
+    expect(card.get_by_test_id("sub-line-input").first).to_have_value(WALKED)
+    expect(card).to_contain_text("target")

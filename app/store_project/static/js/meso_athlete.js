@@ -319,18 +319,9 @@ function createLogger() {
       if (!Array.isArray(ex.coach_lines)) ex.coach_lines = [];
       // Typed text that has no line to live on (see `applyExerciseLines`).
       if (!Array.isArray(ex.unplaced)) ex.unplaced = [];
-      const want = Math.min(
-        Math.max(Number.isInteger(ex.pad_lines) ? ex.pad_lines : 1, 1),
-        MAX_CELL_LINE,
-      );
-      const present = new Set(ex.sub_lines.map((l) => l.line));
-      const taken = new Set(ex.coach_lines.map((c) => c.line));
-      let padded = 0;
-      for (let n = 1; n <= MAX_CELL_LINE && padded < want; n += 1) {
-        if (taken.has(n)) continue;
-        padded += 1;
-        if (!present.has(n)) ex.sub_lines.push({ line: n, text: "" });
-      }
+      // A note row (#763: a blank coach row, nothing logged) gets no padding —
+      // the "+ add a line" button is its one way in.
+      if (!ex.note_row) this._padLines(ex);
       ex.sub_lines.sort((a, b) => (a.line || 0) - (b.line || 0));
       // What the server holds for each line, so a blur that changes nothing
       // posts nothing (#527). A padded line holds "" — the server has no
@@ -355,6 +346,44 @@ function createLogger() {
         ex.e1rm = "";
         ex.one_rm = value;
       }
+    },
+
+    // Fill the exercise's stack with empty lines up to `pad_lines`, by number,
+    // skipping the coach's cue lines (see `init()`).
+    _padLines(ex) {
+      const want = Math.min(
+        Math.max(Number.isInteger(ex.pad_lines) ? ex.pad_lines : 1, 1),
+        MAX_CELL_LINE,
+      );
+      const present = new Set(ex.sub_lines.map((l) => l.line));
+      const taken = new Set(ex.coach_lines.map((c) => c.line));
+      let padded = 0;
+      for (let n = 1; n <= MAX_CELL_LINE && padded < want; n += 1) {
+        if (taken.has(n)) continue;
+        padded += 1;
+        if (!present.has(n)) ex.sub_lines.push({ line: n, text: "" });
+      }
+    },
+
+    // Is this exercise drawn as a quiet note (#763)? The server flags a blank
+    // coach row with nothing logged (`note_row`); the card stays quiet while
+    // the athlete only has empty inputs open, and turns ordinary once a line
+    // is SAVED (what a reload would show) or the row holds any logged history.
+    noteCard(ex) {
+      if (!ex || !ex.note_row) return false;
+      if ((ex.logged_readonly || []).length) return false;
+      if ((ex.unplaced || []).length) return false;
+      return !(ex.sub_lines || []).some((l) => (l.savedText || "").trim() !== "");
+    },
+
+    // The quiet card's second line: the coach's note, tempo and rest, only
+    // what is set.
+    noteCardMeta(ex) {
+      const parts = [];
+      if (ex.note) parts.push(ex.note);
+      if (ex.tempo) parts.push("tempo " + ex.tempo);
+      if (ex.rest) parts.push("rest " + ex.rest);
+      return parts.join(" · ");
     },
 
     // Promote a pre-Phase-2 override (the retired `meso-e1rm` localStorage store,
@@ -719,6 +748,28 @@ function createLogger() {
         }
         if ("logged_readonly" in sx) {
           ex.logged_readonly = Array.isArray(sx.logged_readonly) ? sx.logged_readonly : [];
+        }
+        for (const key of ["tempo", "rest"]) {
+          if (key in sx) ex[key] = sx[key];
+        }
+        // A note row that became a real one (the coach wrote a prescription, or
+        // a line was logged elsewhere) opens with its padded lines, as a reload.
+        if ("note_row" in sx) {
+          const wasNote = !!ex.note_row;
+          ex.note_row = !!sx.note_row;
+          if (wasNote && !ex.note_row) {
+            ex.pad_lines = sx.pad_lines;
+            this._padLines(ex);
+            for (const l of ex.sub_lines) {
+              if (l._k) continue;
+              l.savedText = l.text || "";
+              l.queued = false;
+              l.saveError = false;
+              l.entered_by_coach = !!l.entered_by_coach;
+              l._k = nextLineKey();
+            }
+            ex.sub_lines.sort((a, b) => (a.line || 0) - (b.line || 0));
+          }
         }
         if ("logged_as" in sx || "logged_as_mixed" in sx) {
           ex.logged_as = Array.isArray(sx.logged_as) ? sx.logged_as : [];
