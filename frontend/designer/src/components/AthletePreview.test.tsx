@@ -271,6 +271,77 @@ describe("AthletePreview", () => {
     for (const e of container.querySelectorAll("input[data-line]")) expect(e).toHaveAttribute("readonly");
   });
 
+  describe("a blank row is a quiet note card (#763)", () => {
+    function noteGrid(mutate?: (cell: { text: string; lines: unknown[] }) => void) {
+      const g = grid();
+      const row = g.days[0]!.rows[1]!;
+      row.name = "Off or walk";
+      row.note = "Keep it easy";
+      row.tempo = "";
+      row.rest = "";
+      const cell = row.cells["10"]!;
+      cell.text = "";
+      cell.lines = [];
+      mutate?.(cell as unknown as { text: string; lines: unknown[] });
+      return g;
+    }
+
+    it("shows the name and the coach's note, but no target line and no empty inputs", () => {
+      const { container } = render(<AthletePreview grid={noteGrid()} />);
+      const card = container.querySelectorAll('[data-testid="athlete-preview-exercise-card"]')[1]!;
+      expect(card).toHaveTextContent("Off or walk");
+      expect(card).toHaveTextContent("Keep it easy");
+      expect(card).not.toHaveTextContent("target");
+      expect(card).not.toHaveTextContent("what you did");
+      expect(card.querySelectorAll("input")).toHaveLength(0);
+      expect(card).toHaveTextContent("+ add a line");
+    });
+
+    it("stays a note card with the athlete's logged lines, no target and no empty inputs", () => {
+      const g = noteGrid((c) => {
+        c.lines = [
+          { id: 5, line: 1, text: "walked 30", athlete_authored: true },
+          { id: 6, line: 2, text: "felt fine", athlete_authored: true, entered_by_coach: true },
+        ];
+      });
+      const { container } = render(<AthletePreview grid={g} />);
+      const card = container.querySelectorAll('[data-testid="athlete-preview-exercise-card"]')[1]!;
+      expect(card).not.toHaveTextContent("target");
+      expect(card).toHaveTextContent("what you did");
+      expect([...card.querySelectorAll("input")].map((i) => i.value)).toEqual([
+        "walked 30",
+        "felt fine",
+      ]);
+      expect(card).toHaveTextContent("logged by coach");
+      expect(card).toHaveTextContent("+ add a line");
+    });
+
+    it("shows tempo and rest only when set", () => {
+      const g = noteGrid();
+      g.days[0]!.rows[1]!.tempo = "3-1-1";
+      render(<AthletePreview grid={g} />);
+      expect(screen.getByText(/tempo 3-1-1/)).toBeInTheDocument();
+      expect(screen.queryByText(/rest\b/)).not.toBeInTheDocument();
+    });
+
+    it("keeps the normal card when the cell has text or a coach cue", () => {
+      for (const mutate of [
+        (c: { text: string; lines: unknown[] }) => {
+          c.text = "3 x 8";
+        },
+        (c: { text: string; lines: unknown[] }) => {
+          c.lines = [{ id: 5, line: 1, text: "Easy 30 min", athlete_authored: false }];
+        },
+      ]) {
+        const { container, unmount } = render(<AthletePreview grid={noteGrid(mutate)} />);
+        const card = container.querySelectorAll('[data-testid="athlete-preview-exercise-card"]')[1]!;
+        expect(card).toHaveTextContent("what you did");
+        expect(card).toHaveTextContent("target");
+        unmount();
+      }
+    });
+  });
+
   it("shows a read-only notes box for the coach above a disabled Finish", () => {
     render(<AthletePreview {...baseProps()} />);
     const notes = screen.getByLabelText("Notes for your coach");

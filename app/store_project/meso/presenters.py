@@ -2588,45 +2588,72 @@ def athlete_session(session, athlete, sync_v=None):
         # now, so it syncs across devices and the coach can see it.
         "one_rm_url": reverse("meso:athlete_set_one_rm", kwargs={"pk": session.pk}),
         "exercises": [
-            {
-                **serialize_prescription(p, lines_by_slot.get(p.exercise_slot_id, ())),
-                # ``target`` folds LINE 0 only now — the sub-line stack is
-                # editable (``sub_lines``), so folding it into the read-only
-                # target too would double-display it (Phase 4a).
-                "target": _target_label(p),
-                # The editable per-week tracking stack the athlete writes to.
-                "sub_lines": _sub_lines(p.exercise_slot_id),
-                # The coach's cues, read-only and shown after the sets (#524).
-                "coach_lines": _coach_lines(p.exercise_slot_id),
-                # An empty line's hint: this set's target as a typeable line.
-                **dict(zip(("placeholder", "placeholder_reps"), _line_placeholder(p))),
-                # The stored 1RM as a bare number string ("140"), or "" — the
-                # client appends the unit and may layer a typed override on top.
-                "one_rm": _one_rm_label(one_rm_map.get(p.pk)),
-                # Whether that value is auto-derived from logs or manually entered
-                # ("logged"/"manual"/""), so the logger seeds the input from a
-                # manual value but treats a logged one as a placeholder.
-                "one_rm_source": _one_rm_source(one_rm_map.get(p.pk)),
-                # How many "what you did" lines the client opens the stack with
-                # (it fills gaps 1..pad_lines by line number): the prescribed set
-                # count, 3 for a free-form cell, never more than 12.
-                "pad_lines": max(1, min(_prescribed_set_count(p) or 3, 12)),
-                "logged_readonly": readonly_by_slot.get(p.exercise_slot_id, []),
-                # The lift(s) this row's sets were logged as when that isn't the
-                # row's current lift (#714): [] normally.
-                **dict(
-                    zip(
-                        ("logged_as", "logged_as_mixed"),
-                        foreign_lift_names(
-                            Lift(p.exercise_id, p.name),
-                            sets_by_slot.get(p.exercise_slot_id, ()),
-                        ),
-                    )
-                ),
-            }
+            _with_note_row(
+                {
+                    **serialize_prescription(
+                        p, lines_by_slot.get(p.exercise_slot_id, ())
+                    ),
+                    # ``target`` folds LINE 0 only now — the sub-line stack is
+                    # editable (``sub_lines``), so folding it into the read-only
+                    # target too would double-display it (Phase 4a).
+                    "target": _target_label(p),
+                    # The editable per-week tracking stack the athlete writes to.
+                    "sub_lines": _sub_lines(p.exercise_slot_id),
+                    # The coach's cues, read-only and shown after the sets (#524).
+                    "coach_lines": _coach_lines(p.exercise_slot_id),
+                    # An empty line's hint: this set's target as a typeable line.
+                    **dict(
+                        zip(("placeholder", "placeholder_reps"), _line_placeholder(p))
+                    ),
+                    # The stored 1RM as a bare number string ("140"), or "" — the
+                    # client appends the unit and may layer a typed override on top.
+                    "one_rm": _one_rm_label(one_rm_map.get(p.pk)),
+                    # Whether that value is auto-derived from logs or manually entered
+                    # ("logged"/"manual"/""), so the logger seeds the input from a
+                    # manual value but treats a logged one as a placeholder.
+                    "one_rm_source": _one_rm_source(one_rm_map.get(p.pk)),
+                    # How many "what you did" lines the client opens the stack with
+                    # (it fills gaps 1..pad_lines by line number): the prescribed set
+                    # count, 3 for a free-form cell, never more than 12.
+                    "pad_lines": max(1, min(_prescribed_set_count(p) or 3, 12)),
+                    "logged_readonly": readonly_by_slot.get(p.exercise_slot_id, []),
+                    # The lift(s) this row's sets were logged as when that isn't the
+                    # row's current lift (#714): [] normally.
+                    **dict(
+                        zip(
+                            ("logged_as", "logged_as_mixed"),
+                            foreign_lift_names(
+                                Lift(p.exercise_id, p.name),
+                                sets_by_slot.get(p.exercise_slot_id, ()),
+                            ),
+                        )
+                    ),
+                },
+                p,
+            )
             for p in prescriptions
         ],
     }
+
+
+def is_note_row(cell, *, coach_lines):
+    """Say whether this row is a plain note for the athlete, not something to log.
+
+    The #763 rule, which depends only on what the coach wrote. A rest day's
+    "Off or walk" is stored as an ordinary exercise row whose line-0 cell is
+    blank. It is a note when the line-0 text is blank, the cell was not written
+    by the athlete, and the coach left no non-blank cue (``coach_lines``). What
+    the athlete has logged does not matter: a note row never shows a target and
+    is never padded with empty inputs, but still lists whatever was logged.
+    Skipped cells never get here (``trainable_cells`` drops them).
+    """
+    return not cell.text.strip() and not cell.athlete_authored and not coach_lines
+
+
+def _with_note_row(exercise, cell):
+    """``exercise`` plus its ``note_row`` flag (see ``is_note_row``)."""
+    exercise["note_row"] = is_note_row(cell, coach_lines=exercise["coach_lines"])
+    return exercise
 
 
 def _one_rm_label(one_rm):
@@ -2693,6 +2720,11 @@ def athlete_log_payload(session_ctx):
                 "placeholder": e.get("placeholder", ""),
                 "placeholder_reps": e.get("placeholder_reps", ""),
                 "pad_lines": e["pad_lines"],
+                # A blank coach row with no cue (#763): drawn as a quiet note,
+                # no target line and no padded inputs, logged lines still listed.
+                "note_row": e["note_row"],
+                "tempo": e.get("tempo", ""),
+                "rest": e.get("rest", ""),
                 "logged_readonly": e["logged_readonly"],
                 # "Logged as ..." hint after a swap/rename (#714).
                 "logged_as": e.get("logged_as", []),
