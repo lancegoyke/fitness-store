@@ -6963,8 +6963,12 @@ def session_log_date(request, plan_id, pk):
         # The checks above ran on an unlocked read, and a relationship end that
         # archives the plan can commit while this request waits for the lock:
         # judge the FRESHLY LOCKED row, with the very same checks.
+        # ``of=("self",)``: ``relationship`` is a nullable FK, so the
+        # ``select_related`` is a LEFT OUTER JOIN, and PostgreSQL refuses a row
+        # lock on the nullable side of one (a 500 on every call; SQLite drops
+        # the clause, so only test_past_date_756_postgres.py sees it).
         plan = (
-            Plan.objects.select_for_update(no_key=True)
+            Plan.objects.select_for_update(no_key=True, of=("self",))
             .select_related("relationship")
             .filter(pk=plan.pk)
             .first()
