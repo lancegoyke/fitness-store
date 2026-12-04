@@ -6,6 +6,7 @@ from django.urls import include
 from django.urls import path
 from django.views.decorators.csrf import csrf_exempt
 from store_project.exercises.sitemaps import ExerciseSitemap
+from store_project.meso.connector.server import mcp_endpoint
 from store_project.notifications.views import ScopedSESEventWebhookView
 from store_project.pages.sitemaps import PageSitemap
 from store_project.products.sitemaps import BookSitemap
@@ -48,6 +49,11 @@ urlpatterns = [
     # /meso/oauth/*, /meso/settings/connected-apps/. Every view 404s unless
     # MESO_MCP_ENABLED. Before the meso/ include so its paths are never shadowed.
     path("", include("store_project.meso.connector.oauth.urls")),
+    # The MCP endpoint (#754): /meso/mcp is the resource URL; the slash form is
+    # served too, with no redirect (a redirect drops the POST body and the
+    # Authorization header). 404 unless MESO_MCP_ENABLED.
+    path("meso/mcp", mcp_endpoint, name="meso_mcp"),
+    path("meso/mcp/", mcp_endpoint, name="meso_mcp_slash"),
     path("meso/", include("store_project.meso.urls", namespace="meso")),
     path(
         "challenges/", include("store_project.challenges.urls", namespace="challenges")
