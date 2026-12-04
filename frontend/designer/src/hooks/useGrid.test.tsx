@@ -2198,3 +2198,101 @@ describe("setWorkoutDate (#756)", () => {
     expect(logDates(result)).toEqual({ "1": "2026-11-20" });
   });
 });
+
+// #756 adversarial round 1: ordering, in-flight polls, and the `logged` flag.
+describe("workout date: stale answers, polls and `logged` (#756)", () => {
+  const dated = (date: string | null, v = 10) =>
+    grid({ sync_v: v, days: [day({ session_log_dates: { "1": date } })] });
+  const logDates = (r: { current: ReturnType<typeof useGrid> }) => r.current.grid?.days[0]?.session_log_dates;
+  const deferred = () => {
+    let resolve!: (v: unknown) => void;
+    const promise = new Promise((r) => (resolve = r));
+    return { promise, resolve };
+  };
+
+  it("a delayed older sub-line answer does not overwrite a newer date", async () => {
+    const { result } = setup(dated("2026-12-04"));
+    const cellWrite = deferred();
+    globalThis.fetch = vi.fn((url: string) =>
+      url.includes("/cell/")
+        ? cellWrite.promise
+        : Promise.resolve(res({ ok: true, session_log: { session_id: 11, date: "2026-11-20" }, sync_v: 12 })),
+    ) as unknown as typeof fetch;
+    act(() => {
+      result.current.writeCellLine(9, 1, 1, "RPE 8");
+    });
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-20");
+    });
+    await waitFor(() => expect(logDates(result)).toEqual({ "1": "2026-11-20" }));
+    act(() => {
+      result.current.applyRemoteGrid(dated("2026-11-20", 12));
+    });
+    await act(async () => {
+      cellWrite.resolve(
+        res({ ok: true, session_log: { session_id: 11, date: "2026-12-04", logged: true }, sync_v: 11 }),
+      );
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(logDates(result)).toEqual({ "1": "2026-11-20" });
+  });
+
+  it("a poll that lands while a date request is in flight does not advance the applied version, so a failed request heals", async () => {
+    const { result } = setup(dated("2026-11-20"));
+    const dateReq = deferred();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    globalThis.fetch = vi.fn(() => dateReq.promise) as unknown as typeof fetch;
+    act(() => {
+      result.current.setWorkoutDate(11, "2026-11-18");
+    });
+    act(() => {
+      result.current.applyRemoteGrid(dated("2026-11-19", 11)); // someone else saved 11-19
+    });
+    expect(logDates(result)).toEqual({ "1": "2026-11-18" }); // optimistic value held
+    expect(result.current.getSyncV()).toBe(10); // the held date's stamp is not claimed
+    await act(async () => {
+      dateReq.resolve(res({ ok: false, message: "nope" }, false, 400));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    act(() => {
+      result.current.applyRemoteGrid(dated("2026-11-19", 11));
+    });
+    expect(logDates(result)).toEqual({ "1": "2026-11-19" });
+    expect(result.current.getSyncV()).toBe(11);
+  });
+
+  const answer = (session_log: Record<string, unknown>) => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      res({ ok: true, session_log, sync_v: 20 }),
+    ) as unknown as typeof fetch;
+  };
+
+  it("logged: true with a null date keeps an undated log's control", async () => {
+    const { result } = setup(dated(null));
+    answer({ session_id: 11, date: null, logged: true });
+    act(() => {
+      result.current.writeCellLine(9, 1, 1, "RPE 8");
+    });
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(logDates(result)).toEqual({ "1": null });
+  });
+
+  it("logged: true with a null date adds an entry for a newly undated log", async () => {
+    const { result } = setup();
+    answer({ session_id: 11, date: null, logged: true });
+    act(() => {
+      result.current.writeCellLine(9, 1, 1, "RPE 8");
+    });
+    await waitFor(() => expect(logDates(result)).toEqual({ "1": null }));
+  });
+
+  it("logged: false removes the entry even when a date is present", async () => {
+    const { result } = setup(dated("2026-11-20"));
+    answer({ session_id: 11, date: null, logged: false });
+    act(() => {
+      result.current.writeCellLine(9, 1, 1, "");
+    });
+    await waitFor(() => expect(logDates(result)).toEqual({}));
+  });
+});
