@@ -2228,6 +2228,9 @@ def athlete_session_sync(request, pk):
 
 
 FUTURE_WORKOUT_DATE_MESSAGE = "The workout date can't be in the future."
+# A date input typed as ``11/30/26`` yields year 0026; nothing real predates this.
+EARLIEST_WORKOUT_DATE = datetime.date(2000, 1, 1)
+WORKOUT_YEAR_MESSAGE = "Check the year in the workout date."
 
 
 def _parse_workout_date(raw):
@@ -2236,9 +2239,11 @@ def _parse_workout_date(raw):
     ``raw`` is whatever the body carried: ``None`` or ``""`` mean "no date" and
     give ``(None, None)``. Anything else must be an ISO ``YYYY-MM-DD`` string
     no later than ``now + 14h`` as a UTC date (``models.latest_allowed_log_date``:
-    a day that has not started anywhere on Earth). Any past date is accepted.
-    Shared by the athlete's cell write and log endpoints and the coach's
-    ``session_log_date``; every caller validates BEFORE it writes.
+    a day that has not started anywhere on Earth) and no earlier than
+    2000-01-01 (a mistyped two-digit year reads as year 0026). Shared by the
+    athlete's log endpoint and the coach's ``session_log_date``, which refuse a
+    bad date with a 400 before writing. The athlete's cell write also calls it
+    but IGNORES a bad date instead (see ``athlete_cell_write``).
     """
     if raw in (None, ""):
         return None, None
@@ -2248,6 +2253,8 @@ def _parse_workout_date(raw):
         parsed = datetime.date.fromisoformat(raw)
     except ValueError:
         return None, "date must be an ISO date (YYYY-MM-DD)."
+    if parsed < EARLIEST_WORKOUT_DATE:
+        return None, WORKOUT_YEAR_MESSAGE
     if parsed > latest_allowed_log_date():
         return None, FUTURE_WORKOUT_DATE_MESSAGE
     return parsed, None
@@ -2581,7 +2588,8 @@ def athlete_cell_write(request, pk):
 
     An optional ``date`` (ISO, #756) is the workout date the log is CREATED
     with: used only when this write creates the log, ignored when one exists,
-    400 (nothing persisted) when malformed or later than ``now + 14h`` UTC. A
+    and ignored (never a 400: the line is saved, the log dated today) when
+    malformed, later than ``now + 14h`` UTC or before 2000. A
     set written to a BACKDATED log (``SessionLog.is_backdated``) still counts
     in the records book but returns no ``new_records``: it is not news.
 
@@ -2658,13 +2666,15 @@ def athlete_cell_write(request, pk):
     token = payload.get("token")
     if token is not None and (not isinstance(token, str) or not 1 <= len(token) <= 64):
         return HttpResponseBadRequest("token must be a string of 1 to 64 characters.")
-    # #756: the page's workout-date field. Validated here, before any write, and
-    # used ONLY when this write creates the log; an existing log keeps its own
-    # date (a stale page must never move it). A client that sends none (an
-    # older page, a queued write) gets today, exactly as before.
-    log_date, date_error = _parse_workout_date(payload.get("date"))
-    if date_error:
-        return HttpResponseBadRequest(date_error)
+    # #756: the page's workout-date field, used ONLY when this write creates
+    # the log; an existing log keeps its own date (a stale page must never move
+    # it). A bad date (malformed, future, before 2000) is IGNORED, never a 400:
+    # the athlete's typed line must not be refused over a date control (the
+    # field's ``max`` does not stop a typed future date, and a device with a
+    # wrong clock would have every line refused). The log is then dated today
+    # as before, and the response's ``log_date`` says which date was kept. A
+    # client that sends none (an older page, a queued write) gets today too.
+    log_date, _ignored = _parse_workout_date(payload.get("date"))
 
     # #571: whether the connection came out of the block below poisoned — a
     # savepoint's OWN rollback failed (dropped connection, a pgbouncer
