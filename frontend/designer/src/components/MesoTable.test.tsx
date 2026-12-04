@@ -2725,3 +2725,31 @@ describe("workout date row (#756)", () => {
     expect(screen.getByTestId("workout-date-11")).toBeDisabled();
   });
 });
+
+describe("workout date: future date message (#756)", () => {
+  const one = () =>
+    grid({
+      days: [day({ session_log_dates: { "1": "2026-11-20" } })],
+    });
+
+  it("a typed future date makes no call, restores the stored value and reports the message", () => {
+    const onSetWorkoutDate = vi.fn();
+    const onWorkoutDateError = vi.fn();
+    render(<MesoTable {...baseProps({ grid: one(), onSetWorkoutDate, onWorkoutDateError })} />);
+    const input = screen.getByTestId("workout-date-11") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "2999-01-01" } });
+    fireEvent.blur(input);
+    expect(onSetWorkoutDate).not.toHaveBeenCalled();
+    expect(input.value).toBe("2026-11-20");
+    expect(onWorkoutDateError).toHaveBeenCalledWith("The workout date can't be in the future.");
+  });
+
+  it("a valid date does not report an error", () => {
+    const onWorkoutDateError = vi.fn();
+    render(<MesoTable {...baseProps({ grid: one(), onSetWorkoutDate: vi.fn(), onWorkoutDateError })} />);
+    const input = screen.getByTestId("workout-date-11");
+    fireEvent.change(input, { target: { value: "2026-11-18" } });
+    fireEvent.blur(input);
+    expect(onWorkoutDateError).not.toHaveBeenCalled();
+  });
+});
