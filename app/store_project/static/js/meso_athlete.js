@@ -108,6 +108,8 @@ const WORKOUT_FUTURE_MESSAGE = "The workout date can't be in the future.";
 // while a year is typed (0002, 0020, 0202, 2026): the commit waits this long
 // after the last one (a blur commits at once).
 const DATE_COMMIT_MS = 700;
+const DATE_UNSAVED_NOTICE =
+  "Date not saved yet. It will save when you tap Finish session.";
 
 // The athlete's freeform sub-line stack per exercise is capped at this many
 // lines (matches the server's MAX_CELL_LINE) so `addLine` can't fabricate an
@@ -748,8 +750,10 @@ function createLogger() {
       }
       // The workout date (#756), under the same newer-answer rule as status and
       // notes, through the one reconcile every date answer uses.
+      // A date set aside (a date post is in flight) counts as deferred, so the
+      // stamp stays and the next poll delivers it again.
       if (logFresh && (typeof data.date === "string" || data.date === null)) {
-        this._reconcileDate(data.date);
+        if (this._reconcileDate(data.date)) deferred = true;
       }
       return deferred;
     },
@@ -819,11 +823,13 @@ function createLogger() {
     // a date-only post, Finish, a replayed log post, a note save, a cell write's
     // `log_date`, the sync poll. While a date post is in flight its own answer
     // is the one that counts, so any other is set aside.
+    // Returns true when the answer was set aside AND differs from the date
+    // the page holds: the poll must not advance its stamp past it.
     _reconcileDate(serverDate) {
-      if (this._dateInFlight) return;
-      this._applyServerDate(
-        typeof serverDate === "string" && serverDate ? serverDate : null,
-      );
+      const known = typeof serverDate === "string" && serverDate ? serverDate : null;
+      if (this._dateInFlight) return known !== this._logDate;
+      this._applyServerDate(known);
+      return false;
     },
 
     // Take `known` as the server's confirmed date. With no pending choice the
@@ -832,6 +838,14 @@ function createLogger() {
     // it is stored and no longer pending). Judged against the OLD `_logDate`,
     // before it is replaced.
     _applyServerDate(known) {
+      this._adoptServerDate(known);
+      // The "not saved yet" notice goes as soon as nothing is pending.
+      if (this.dateError === DATE_UNSAVED_NOTICE && !this._datePending()) {
+        this.dateError = "";
+      }
+    },
+
+    _adoptServerDate(known) {
       const wasPending = this._datePending();
       this._logDate = known;
       if (known === null) return;
@@ -891,9 +905,13 @@ function createLogger() {
           this.csrf,
         );
       } catch (netErr) {
+        this.dateError = DATE_UNSAVED_NOTICE;
         return "failed";
       }
-      if (res.redirected || isRetryableStatus(res.status)) return "failed";
+      if (res.redirected || isRetryableStatus(res.status)) {
+        this.dateError = DATE_UNSAVED_NOTICE;
+        return "failed";
+      }
       if (!res.ok) {
         let message = "";
         if (res.status === 400) {
