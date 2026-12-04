@@ -3985,7 +3985,10 @@ def manifest_webmanifest(request):
 #     sends `date` with every cell write and a date-only post on change (#756).
 #     A cached page and logger would have no field, so lines typed from them
 #     would all be dated today; activation drops them.
-PWA_CACHE_VERSION = "meso-pwa-v18"
+# v19: the workout-date field commits after a short debounce or on blur and
+#     checks the date client-side (#756); a cached logger would post on every
+#     intermediate date of a typed year.
+PWA_CACHE_VERSION = "meso-pwa-v19"
 
 
 @require_GET

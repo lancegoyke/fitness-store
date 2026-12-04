@@ -96,6 +96,19 @@ function localToday() {
   return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
 }
 
+// The earliest workout date the server accepts (and the message it answers
+// with), and its message for a later one: the same checks run here first, so a
+// typo never costs a request (#756). A date input typed as `11/30/26` yields
+// the year 0026, so the floor catches a two-digit year.
+const EARLIEST_WORKOUT_DATE = "2000-01-01";
+const WORKOUT_YEAR_MESSAGE = "Check the year in the workout date.";
+const WORKOUT_FUTURE_MESSAGE = "The workout date can't be in the future.";
+
+// Browsers fire `change` on a date input for every intermediate valid date
+// while a year is typed (0002, 0020, 0202, 2026): the commit waits this long
+// after the last one (a blur commits at once).
+const DATE_COMMIT_MS = 700;
+
 // The athlete's freeform sub-line stack per exercise is capped at this many
 // lines (matches the server's MAX_CELL_LINE) so `addLine` can't fabricate an
 // unbounded stack.
@@ -234,6 +247,7 @@ function createLogger() {
     _logDate: null,
     _dateShown: "",
     _dateTouched: false,
+    _dateTimer: null, // the debounce handle of a typed date not yet committed
     notes: "", // the athlete's note to their coach for the whole session
     notesMax: 2000,
     _notesSavedText: "", // the note as the server last confirmed it
@@ -734,7 +748,7 @@ function createLogger() {
       // the field on its default.
       if (logFresh && (typeof data.date === "string" || data.date === null)) {
         this._logDate = data.date || null;
-        if (this._logDate && !this._dateTouched) {
+        if (this._logDate && !this._dateTouched && !this._dateTimer) {
           this.workoutDate = this._logDate;
           this._dateShown = this._logDate;
         }
@@ -742,13 +756,41 @@ function createLogger() {
       return deferred;
     },
 
-    // The "Workout date" field changed (#756). With a log, the date-only form
-    // moves its date at once (nothing else about the log changes); with none,
-    // the value is just held and rides along with the first cell write. A
-    // refused date (a future one) shows the server's message and goes back.
-    // Offline, the value stays and Finish carries it, since the field is then
-    // marked changed.
-    async dateChanged() {
+    // The "Workout date" field changed (#756). A date input fires `change` for
+    // every intermediate valid date while a year is typed, so this only starts
+    // (or restarts) a short wait; `commitDate` runs when it ends, or at once on
+    // blur (`dateBlur`).
+    dateChanged() {
+      if (this._dateTimer) clearTimeout(this._dateTimer);
+      this._dateTimer = setTimeout(() => {
+        this._dateTimer = null;
+        this.commitDate();
+      }, DATE_COMMIT_MS);
+    },
+
+    // Blur: commit a pending typed date now. Nothing pending, nothing to do.
+    dateBlur() {
+      if (!this._dateTimer) return Promise.resolve();
+      clearTimeout(this._dateTimer);
+      this._dateTimer = null;
+      return this.commitDate();
+    },
+
+    // Why `value` can't be a workout date, checked here before holding or
+    // posting it (the server checks again): "" when it can.
+    _dateProblem(value) {
+      if (value < EARLIEST_WORKOUT_DATE) return WORKOUT_YEAR_MESSAGE;
+      if (value > localToday()) return WORKOUT_FUTURE_MESSAGE;
+      return "";
+    },
+
+    // The typed date is final. With a log, the date-only form moves its date
+    // (nothing else about the log changes); with none, the value is just held
+    // and rides along with the first cell write. A refused date (checked here
+    // first, then by the server) shows the message and goes back. Offline, the
+    // value stays and Finish carries it, since the field is then marked
+    // changed.
+    async commitDate() {
       const next = this.workoutDate;
       const previous = this._dateShown;
       const wasTouched = this._dateTouched;
@@ -759,6 +801,12 @@ function createLogger() {
         return;
       }
       if (next === previous) return;
+      const problem = this._dateProblem(next);
+      if (problem) {
+        this.dateError = problem;
+        this.workoutDate = previous;
+        return;
+      }
       this._dateTouched = true;
       if (this._logDate === null || !this.logUrl) {
         this._dateShown = next;
@@ -805,6 +853,24 @@ function createLogger() {
       } catch (e) {
         this._adoptLogV(undefined);
       }
+    },
+
+    // The date a cell write carries. Untouched, with no log, the field shows
+    // the default "today", which must be the day of the WRITE: a page left
+    // open overnight (a PWA) would otherwise date today's first line
+    // yesterday. So that default is recomputed here, and the field and its
+    // `max` follow. Otherwise it is the last date the athlete's field
+    // committed (never a half-typed one).
+    _dateForWrite() {
+      // No field yet (the page has not initialised): no date to send.
+      if (!this._dateShown) return "";
+      if (!this._dateTouched && !this._dateTimer && this._logDate === null) {
+        const today = localToday();
+        this.dateMax = today;
+        this.workoutDate = today;
+        this._dateShown = today;
+      }
+      return this._dateShown || "";
     },
 
     // The exercise whose input holds focus (a sub-line or the 1RM), as its id
@@ -982,10 +1048,12 @@ function createLogger() {
       // Reflect the intended status locally right away so the UI is responsive
       // whether the request lands now or after a sync.
       this.status = "done";
+      // A date still debouncing is committed first (#756), so Finish carries it.
+      await this.dateBlur();
       const payload = { status: "done" };
       // The date only when the athlete changed the field in this page view
       // (#756): a stale page must never overwrite a date the coach set.
-      if (this._dateTouched && this.workoutDate) payload.date = this.workoutDate;
+      if (this._dateTouched && this._dateShown) payload.date = this._dateShown;
       // Written ahead, like a line (#527): the wait below can take a while on
       // bad wifi, and leaving the page meanwhile must not lose the finish. The
       // flush leaves this entry to finish(), which takes it out once it lands.
@@ -1913,7 +1981,8 @@ function createLogger() {
       if (!busy && !this._lineNeedsSending(entry, text, ex.id, line)) return;
       const body = { exercise_id: ex.id, line, text };
       // The date the line was typed with (#756): a queued write keeps it.
-      if (this.workoutDate) body.date = this.workoutDate;
+      const typedWith = this._dateForWrite();
+      if (typedWith) body.date = typedWith;
       // `new` only when the server surely holds nothing here: with an earlier
       // save still running it may already hold that text, and a replay flagged
       // `new` would file a correction on another line as a second set.
@@ -2033,7 +2102,7 @@ function createLogger() {
         if (!entry.newToken) entry.newToken = makeToken();
         token = entry.newToken;
       }
-      if (!fromQueue) date = this.workoutDate || "";
+      if (!fromQueue) date = this._dateForWrite();
       const body = { exercise_id: ex.id, line, text };
       if (date) body.date = date;
       if (newLine) {
