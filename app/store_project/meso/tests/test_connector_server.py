@@ -606,7 +606,26 @@ def test_create_description_teaches_the_rules(token):
         "Date:",
     ):
         assert needle in d, needle
-    assert len(d) < 3500
+    assert len(d) < 3800
+
+
+def test_descriptions_state_the_new_wording(token):
+    specs = tool_list(token)
+    create_d = specs["create_template"]["description"]
+    get_d = specs["get_template"]["description"]
+    assert '{"text": ""}' in get_d
+    assert "as is" in get_d
+    assert "tab or program name" in create_d
+    assert "left out" in create_d
+    for needle in ("every week", "totals", "tempo", "rest", "note"):
+        assert needle in create_d, needle
+    for needle in ("every week", "totals", "tempo", "rest", "note"):
+        assert needle in server.INSTRUCTIONS, needle
+
+
+def test_dry_run_wrapper_text_describes_the_full_summary(token):
+    text = text_of(create(token, "Wrap", dry_run=True))
+    assert "every week" in text
 
 
 def test_the_example_in_the_description_is_accepted_by_a_dry_run(token, coach):
@@ -1153,7 +1172,17 @@ def block_with(**exercise):
     return [{"week_count": 2, "days": [{"day_number": 1, "exercises": [ex]}]}]
 
 
-def test_summary_shows_goal_tempo_rest_and_note_marker(coach):
+def dry(coach, blocks, goal="", title="Sum"):
+    return tools.create_template(
+        coach, title=title, goal=goal, blocks=blocks, dry_run=True
+    )["summary_text"]
+
+
+def row_of(text, name):
+    return [ln for ln in text.splitlines() if ln.startswith(f"    - {name}")][0]
+
+
+def test_summary_shows_goal_tempo_rest_and_note_on_its_own_line(coach):
     result = tools.create_template(
         coach,
         title="Sum",
@@ -1170,41 +1199,195 @@ def test_summary_shows_goal_tempo_rest_and_note_marker(coach):
     lines = result["summary_text"].splitlines()
     assert lines[0] == "Sum (lb)"
     assert lines[1] == "Goal: Mon/Wed/Fri"
-    assert (
-        "    - B) Barbell incline press [tempo 201, rest 3m, note]: 4 x 2 / RPE 8"
-        in lines
+    i = lines.index(
+        "    - B) Barbell incline press [tempo 201, rest 3m]: 4 x 2 / RPE 8 | 4 x 2"
     )
+    assert lines[i + 1] == "      note: keep elbows in"
 
 
 def test_summary_without_goal_or_extras_has_no_brackets(coach):
-    result = tools.create_template(
-        coach, title="Plain", blocks=block_with(), dry_run=True
-    )
-    text = result["summary_text"]
+    text = dry(coach, block_with())
     assert "Goal" not in text
-    assert "    - Squat: 5 x 5" in text.splitlines()
+    assert "    - Squat: 5 x 5 (all 2 weeks)" in text.splitlines()
     assert "[" not in text
+    assert "note" not in text
 
 
-def test_summary_preview_is_60_chars_with_sublines_joined_on_one_line(coach):
-    long = "word " * 30
-    result = tools.create_template(
-        coach,
-        title="Cut",
-        blocks=block_with(weeks=[{"text": long, "lines": ["RPE 8"]}, "x"]),
-        dry_run=True,
+def test_summary_totals_line_follows_the_title_and_goal(coach):
+    text = dry(coach, block_with(), goal="G")
+    assert (
+        text.splitlines()[2] == "1 block, 1 day, 1 exercise, 2 weeks, 2 cells with text"
     )
-    row = [ln for ln in result["summary_text"].splitlines() if "Squat" in ln][0]
-    preview = row.split(": ", 1)[1]
-    assert preview.endswith("\u2026")
-    assert len(preview) == 61
-    multi = tools.create_template(
-        coach,
-        title="Multi",
-        blocks=block_with(weeks=["a\nb", "x"]),
-        dry_run=True,
+    plain = dry(coach, block_with(), title="Plain")
+    assert plain.splitlines()[1].startswith("1 block, 1 day")
+
+
+def test_summary_totals_line_plurals_and_weeks_per_block(coach):
+    blocks = [
+        {
+            "week_count": 4,
+            "days": [
+                {"day_number": 1, "exercises": [{"name": "A", "weeks": ["x"] * 4}]},
+                {"day_number": 2, "exercises": [{"name": "B"}]},
+            ],
+        },
+        {
+            "week_count": 6,
+            "days": [{"day_number": 1, "exercises": [{"name": "C"}]}],
+        },
+    ]
+    totals = dry(coach, blocks).splitlines()[1]
+    assert totals == (
+        "2 blocks, 3 days, 3 exercises, weeks per block: 4, 6, 4 cells with text"
     )
-    assert "- Squat: a b" in multi["summary_text"]
+    same = [dict(blocks[0]), dict(blocks[0])]
+    assert "weeks per block" not in dry(coach, same, title="Same").splitlines()[1]
+
+
+def test_all_identical_weeks_show_once_with_a_count(coach):
+    text = dry(coach, block_with(weeks=["5 x 5", "5 x 5"]))
+    assert row_of(text, "Squat") == "    - Squat: 5 x 5 (all 2 weeks)"
+
+
+def test_a_progression_row_shows_every_week(coach):
+    cells = [
+        {"text": "4 x 2", "lines": ["RPE 8"]},
+        {"text": "8 x 2", "lines": ["RPE 9"]},
+        {"text": "3 x 1", "lines": ["RPE 6"]},
+        {"text": "10 x 2", "lines": ["RPE 10"]},
+    ]
+    blocks = [
+        {
+            "week_count": 4,
+            "days": [
+                {"day_number": 1, "exercises": [{"name": "Squat", "weeks": cells}]}
+            ],
+        }
+    ]
+    assert row_of(dry(coach, blocks), "Squat") == (
+        "    - Squat: 4 x 2 / RPE 8 | 8 x 2 / RPE 9 | 3 x 1 / RPE 6 | 10 x 2 / RPE 10"
+    )
+
+
+def test_blank_and_skipped_cells_are_marked(coach):
+    blocks = block_with(weeks=["5 x 5", ""])
+    assert row_of(dry(coach, blocks), "Squat") == "    - Squat: 5 x 5 | \u2013"
+    skipped = block_with(weeks=["5 x 5", {"text": "", "skipped": True}])
+    assert row_of(dry(coach, skipped, title="S2"), "Squat") == (
+        "    - Squat: 5 x 5 | (skipped)"
+    )
+
+
+def test_a_row_with_no_or_only_blank_cells_shows_just_the_name(coach):
+    text = dry(
+        coach,
+        [
+            {
+                "week_count": 2,
+                "days": [
+                    {
+                        "day_number": 1,
+                        "exercises": [
+                            {"name": "Off or walk"},
+                            {"name": "Rest", "weeks": ["", ""]},
+                        ],
+                    }
+                ],
+            }
+        ],
+    )
+    assert "    - Off or walk" in text.splitlines()
+    assert "    - Rest" in text.splitlines()
+
+
+def test_more_than_eight_weeks_are_cut_with_a_count(coach):
+    weeks = [f"{n} x 5" for n in range(1, 11)]
+    blocks = [
+        {
+            "week_count": 10,
+            "days": [
+                {"day_number": 1, "exercises": [{"name": "Squat", "weeks": weeks}]}
+            ],
+        }
+    ]
+    row = row_of(dry(coach, blocks), "Squat")
+    assert row == "    - Squat: " + " | ".join(weeks[:8]) + " | \u2026 +2 more weeks"
+
+
+def test_twelve_identical_weeks_show_once(coach):
+    blocks = [
+        {
+            "week_count": 12,
+            "days": [
+                {
+                    "day_number": 1,
+                    "exercises": [{"name": "Squat", "weeks": ["3 x 5"] * 12}],
+                }
+            ],
+        }
+    ]
+    assert row_of(dry(coach, blocks), "Squat") == "    - Squat: 3 x 5 (all 12 weeks)"
+
+
+def test_each_cell_preview_is_40_chars_with_an_ellipsis(coach):
+    long = "w" * 60
+    row = row_of(dry(coach, block_with(weeks=[long, "x"])), "Squat")
+    assert row == "    - Squat: " + "w" * 40 + "\u2026 | x"
+    multi = block_with(weeks=["a\nb", "x"])
+    assert "- Squat: a b | x" in dry(coach, multi, title="Multi")
+
+
+def test_note_snippet_collapses_newlines_and_truncates_at_80(coach):
+    text = dry(coach, block_with(note="line one\nline two"))
+    assert "      note: line one / line two" in text.splitlines()
+    long = dry(coach, block_with(note="n" * 100), title="Long")
+    assert "      note: " + "n" * 80 + "\u2026" in long.splitlines()
+    exact = dry(coach, block_with(note="n" * 80), title="Exact")
+    assert "      note: " + "n" * 80 in exact.splitlines()
+    assert "\u2026" not in exact
+
+
+def test_multi_line_goal_is_one_line_cut_at_200(coach):
+    text = dry(coach, block_with(), goal="Mon\nWed\nFri")
+    assert text.splitlines()[1] == "Goal: Mon / Wed / Fri"
+    long = dry(coach, block_with(), goal="g" * 255, title="LongGoal")
+    assert long.splitlines()[1] == "Goal: " + "g" * 200 + "\u2026"
+
+
+def test_exercise_name_is_cut_at_80_in_the_summary(coach):
+    row = row_of(dry(coach, block_with(name="N" * 120)), "N")
+    assert row.startswith("    - " + "N" * 80 + "\u2026: ")
+
+
+def test_a_maximum_size_program_stays_under_30000_chars_with_totals(coach):
+    cell = {"text": "c" * 2000, "lines": ["l" * 2000] * 20}
+    blocks = [
+        {
+            "week_count": 1,
+            "days": [
+                {
+                    "day_number": d,
+                    "exercises": [
+                        {
+                            "name": "E" * 255,
+                            "tempo": "t" * 64,
+                            "rest": "r" * 64,
+                            "note": "n" * 2000,
+                            "weeks": [cell],
+                        }
+                        for _ in range(30)
+                    ],
+                }
+                for d in range(1, 9)
+            ],
+        }
+        for _ in range(validation.MAX_BLOCKS)
+    ]
+    result = tools.create_template(coach, title="Max", blocks=blocks, dry_run=True)
+    text = result["summary_text"]
+    assert len(text) <= 30_000
+    assert text.splitlines()[1].startswith("12 blocks, 96 days, 2880 exercises")
+    assert re.fullmatch(r"\u2026 and \d+ more rows", text.splitlines()[-1])
 
 
 def test_summary_is_capped_at_400_lines(coach):
