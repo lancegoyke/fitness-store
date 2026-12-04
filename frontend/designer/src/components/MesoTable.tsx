@@ -130,6 +130,8 @@ export interface MesoTableProps {
   onDiscardRefusal?(exerciseSlotId: Id, weekId: Id, refusalId: number): void;
   /** The plan is a template: no athlete, so a line can never be a logged set. */
   isTemplate?: boolean;
+  /** #756: move a session's log to the date the workout really happened. */
+  onSetWorkoutDate?(sessionId: number, date: string): void;
 }
 
 interface CellExtras {
@@ -1291,6 +1293,16 @@ interface TableDayBlockProps {
   onSkipCell(cellId: number, skipped: boolean): void;
   onFillAcrossWeeks(cellId: number): void;
   onAddExerciseThisWeek(day: GridDay, weekId: number): void;
+  onSetWorkoutDate?(sessionId: number, date: string): void;
+}
+
+/** The browser's LOCAL calendar date as YYYY-MM-DD (never UTC: a late-evening
+ * workout must not be capped to tomorrow's or yesterday's date). */
+function localToday(): string {
+  const d = new Date();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${mm}-${dd}`;
 }
 
 /** Issue #455 phase A2: one training day's table — now also a dnd-kit
@@ -1316,6 +1328,7 @@ function TableDayBlock({
   onSkipCell,
   onFillAcrossWeeks,
   onAddExerciseThisWeek,
+  onSetWorkoutDate,
 }: TableDayBlockProps) {
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(day.name);
@@ -1328,6 +1341,9 @@ function TableDayBlock({
   });
   const dayHandleLabel = `Reorder ${day.name || `Day ${day.day_number}`}`;
   const dayLabel = day.name || `Day ${day.day_number}`;
+  // #756: shown only when some week of this day has a session log.
+  const logDates = day.session_log_dates ?? {};
+  const showWorkoutDates = Object.keys(logDates).length > 0;
 
   // #652: day names are editable, so Tab out of one must continue INTO that
   // day (its first exercise name, or "+ Add exercise" when empty). Native Tab
@@ -1482,6 +1498,37 @@ function TableDayBlock({
             </tr>
           </thead>
           <tbody>
+            {showWorkoutDates && (
+              <tr className="meso-table-workout-date-row">
+                <td className="meso-table-row-name-col meso-table-workout-date-label">Workout date</td>
+                <td />
+                {weeks.map((week) => {
+                  const key = String(week.id);
+                  const sessionId = day.session_ids[key];
+                  return (
+                    <td key={week.id} className="meso-table-workout-date-cell">
+                      {key in logDates && sessionId != null && (
+                        <input
+                          type="date"
+                          className="meso-workout-date-input"
+                          data-testid={`workout-date-${sessionId}`}
+                          aria-label={`Workout date, week ${week.index + 1}`}
+                          value={logDates[key] ?? ""}
+                          max={localToday()}
+                          disabled={busy}
+                          onChange={(event) => {
+                            const next = event.target.value;
+                            if (next && next !== logDates[key]) onSetWorkoutDate?.(sessionId, next);
+                          }}
+                        />
+                      )}
+                    </td>
+                  );
+                })}
+                <td />
+                <td />
+              </tr>
+            )}
             <SortableContext
               items={day.rows.map((r) => tableRowDragId(day.session_slot_id, r.exercise_slot_id))}
               strategy={verticalListSortingStrategy}
@@ -1539,7 +1586,7 @@ function keepFocusClearOfStickyColumn(event: FocusEvent<HTMLElement>) {
   const target = event.target as HTMLElement;
   // Anything pinned to the scroller's left (the Exercise column, a day's title row
   // and add bar) is always visible: scrolling for it would throw the table back.
-  if (target.closest(".meso-table-row-name-col, .meso-table-exercise-col, .meso-table-day-header, .meso-table-add-row-group")) return;
+  if (target.closest(".meso-table-row-name-col, .meso-table-exercise-col, .meso-table-workout-date-label, .meso-table-day-header, .meso-table-add-row-group")) return;
   const scroller = event.currentTarget;
   const view = scroller.getBoundingClientRect();
   const box = target.getBoundingClientRect();
@@ -1657,6 +1704,7 @@ export function MesoTable(props: MesoTableProps) {
     onDismissCellNotice,
     onDiscardRefusal,
     isTemplate,
+    onSetWorkoutDate,
   } = props;
 
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -1820,6 +1868,7 @@ export function MesoTable(props: MesoTableProps) {
               onSkipCell={onSkipCell}
               onFillAcrossWeeks={onFillAcrossWeeks}
               onAddExerciseThisWeek={onAddExerciseThisWeek}
+              onSetWorkoutDate={onSetWorkoutDate}
             />
           ))}
         </SortableContext>
