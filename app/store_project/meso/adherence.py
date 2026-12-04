@@ -98,8 +98,13 @@ def _latest_by_effective_time(logs, limit):
     """
     live = list(logs.not_backdated().order_by("-created_at", "-pk")[:limit])
     past = list(logs.backdated().order_by("-date", "-created_at", "-pk")[:limit])
+    # The key ends in ``created_at, pk`` exactly like the SQL ordering of the
+    # backdated side (``-date, -created_at, -pk``), so two backdated logs on one
+    # date pick the same winner whatever ``limit`` is.
     merged = sorted(
-        [*live, *past], key=lambda log: (log.effective_at, log.pk), reverse=True
+        [*live, *past],
+        key=lambda log: (log.effective_at, log.created_at, log.pk),
+        reverse=True,
     )
     return merged[:limit]
 

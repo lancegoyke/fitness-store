@@ -33,6 +33,7 @@ from store_project.meso.factories import MesocycleFactory
 from store_project.meso.factories import PlanFactory
 from store_project.meso.factories import WeekFactory
 from store_project.meso.models import LoggedSet
+from store_project.meso.models import Plan
 from store_project.meso.models import PlanAction
 from store_project.meso.models import SessionLog
 from store_project.meso.models import bump_plan_sync
@@ -415,6 +416,7 @@ class TestCoachLogDate:
         assert body["ok"] is True
         assert body["session_log"] == {
             "session_id": s.session.pk,
+            "logged": True,
             "date": iso(days_ago(14)),
         }
         assert body["sync_v"] > v0
@@ -571,9 +573,17 @@ class TestCoachLogDate:
         assert resp.status_code == 404
         assert isinstance(resp.json()["message"], str)
 
-    def test_an_archived_or_over_limit_plan_is_refused_like_other_coach_writes(
-        self, client
-    ):
+    def test_an_archived_plan_is_refused_with_a_409(self, client):
+        s = seed()
+        client.force_login(s.coach)
+        coach_set(client, s)
+        Plan.objects.filter(pk=s.plan.pk).update(status=Plan.Status.ARCHIVED)
+        resp = post_date(client, date_url(s), iso(days_ago(3)))
+        assert resp.status_code == 409
+        assert resp.json()["message"] == "This program is archived."
+        assert the_log(s.session, s.athlete).date == timezone.localdate()
+
+    def test_an_over_limit_plan_is_refused_like_other_coach_writes(self, client):
         s = seed()
         client.force_login(s.coach)
         coach_set(client, s)
@@ -657,14 +667,50 @@ class TestDesignerPayloadContract:
         assert resp.status_code == 200
         assert resp.json()["session_log"] == {
             "session_id": s.session.pk,
+            "logged": False,
             "date": None,
         }
         # Logging a set creates the log: the control appears with its date.
         resp = coach_write(client, s, "225 x 5", line=2, kind="set")
         assert resp.json()["session_log"] == {
             "session_id": s.session.pk,
+            "logged": True,
             "date": iso(timezone.localdate()),
         }
+
+    def test_a_log_with_a_null_date_is_logged_true_with_date_null(self, client):
+        """Telling "no log" from "a log with no date" is the designer's need."""
+        s = seed()
+        client.force_login(s.coach)
+        make_log(s.session, s.athlete, date=None, status=SessionLog.Status.PENDING)
+        resp = coach_write(client, s, "pause at the bottom", kind="cue")
+        assert resp.status_code == 200
+        assert resp.json()["session_log"] == {
+            "session_id": s.session.pk,
+            "logged": True,
+            "date": None,
+        }
+
+    def test_the_replay_and_unchanged_responses_carry_logged_too(self, client):
+        s = seed()
+        client.force_login(s.coach)
+        make_log(s.session, s.athlete, date=days_ago(3))
+        first = coach_write(client, s, "225 x 5", kind="set", intent="new", token="t1")
+        assert first.json()["session_log"]["logged"] is True
+        replay = coach_write(client, s, "225 x 5", kind="set", intent="new", token="t1")
+        assert replay.status_code == 200
+        assert replay.json()["session_log"] == {
+            "session_id": s.session.pk,
+            "logged": True,
+            "date": iso(days_ago(3)),
+        }
+        # The athlete's own line, re-posted unchanged by the coach's designer.
+        client.force_login(s.athlete)
+        write_cell(client, s.session, s.squat, 2, "100 x 5")
+        client.force_login(s.coach)
+        same = coach_write(client, s, "100 x 5", line=2)
+        assert same.status_code == 200
+        assert same.json()["session_log"]["logged"] is True
 
     def test_the_write_response_reflects_a_log_reaped_by_the_write(self, client):
         s = seed()
@@ -675,6 +721,7 @@ class TestDesignerPayloadContract:
         assert resp.status_code == 200
         assert not SessionLog.objects.exists()
         assert resp.json()["session_log"]["date"] is None
+        assert resp.json()["session_log"]["logged"] is False
 
     def test_no_session_log_key_for_a_template(self, client):
         s = seed()
@@ -780,6 +827,21 @@ class TestCadenceKeysBackdatedLogsOnTheirDate:
         feed = adherence.recent_logs(s.coach, limit=3)
         assert feed[0].pk == real.pk
         assert [log.date for log in feed[1:]] == [days_ago(10), days_ago(11)]
+
+    def test_the_pre_limit_and_the_merge_agree_on_same_date_backdated_logs(self):
+        """Two backdated logs, one date, pk order opposite to created_at order."""
+        s = seed()
+        s2 = day(s.week, day_number=2)
+        early = timezone.now() - timedelta(hours=3)
+        late = timezone.now() - timedelta(hours=1)
+        # The higher pk is the OLDER write.
+        newer_write = make_log(s.session, s.athlete, date=days_ago(10), created=late)
+        older_write = make_log(s2, s.athlete, date=days_ago(10), created=early)
+        assert older_write.pk > newer_write.pk
+        by_one = adherence.recent_logs(s.coach, limit=1)
+        by_two = adherence.recent_logs(s.coach, limit=2)
+        assert by_one[0].pk == by_two[0].pk == newer_write.pk
+        assert adherence.link_last_trained(s.rel).pk == newer_write.pk
 
     def test_the_feed_label_reads_from_the_workout_date(self):
         s = seed()

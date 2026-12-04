@@ -238,9 +238,12 @@ function createLogger() {
     // The "Workout date" field (#756). `workoutDate` is what it shows (the log's
     // date, or the browser's today while nothing is logged); `_logDate` is the
     // date the SERVER's log carries, null while no log exists. `_dateTouched` is
-    // "the athlete changed the field in this page view": only then does Finish
-    // send a date, and the poll stops overwriting it. `_dateShown` is the last
-    // value accepted, what a refused change goes back to.
+    // "the athlete has a choice the server has not stored yet": only then does
+    // Finish send a date, and the poll leaves the field alone. It is set while
+    // no log exists, while the date-only post is in flight, and after a network
+    // failure; a successful post clears it (the choice is stored, so the poll
+    // resumes and a later Finish never re-sends it over the coach's date).
+    // `_dateShown` is the last value accepted, what a refused change goes back to.
     workoutDate: "",
     dateMax: "",
     dateError: "",
@@ -248,6 +251,7 @@ function createLogger() {
     _dateShown: "",
     _dateTouched: false,
     _dateTimer: null, // the debounce handle of a typed date not yet committed
+    _dateInFlight: null, // the date-only post being sent, if any (Finish waits for it)
     notes: "", // the athlete's note to their coach for the whole session
     notesMax: 2000,
     _notesSavedText: "", // the note as the server last confirmed it
@@ -769,8 +773,10 @@ function createLogger() {
     },
 
     // Blur: commit a pending typed date now. Nothing pending, nothing to do.
+    // With nothing pending it returns the date-only post still in flight, if
+    // any, so whatever sends a date next (Finish) can wait for it (#756).
     dateBlur() {
-      if (!this._dateTimer) return Promise.resolve();
+      if (!this._dateTimer) return this._dateInFlight || Promise.resolve();
       clearTimeout(this._dateTimer);
       this._dateTimer = null;
       return this.commitDate();
@@ -812,6 +818,22 @@ function createLogger() {
         this._dateShown = next;
         return;
       }
+      return this._storeDate(next, previous, wasTouched);
+    },
+
+    // Send the date-only form for `next` and settle the field on the server's
+    // answer. `previous` (and `wasTouched`) is what a refusal goes back to. The
+    // promise is kept in `_dateInFlight` until it ends, so Finish can wait.
+    _storeDate(next, previous, wasTouched) {
+      this._dateTouched = true;
+      const run = this._postDate(next, previous, wasTouched).finally(() => {
+        if (this._dateInFlight === run) this._dateInFlight = null;
+      });
+      this._dateInFlight = run;
+      return run;
+    },
+
+    async _postDate(next, previous, wasTouched) {
       this._markActive();
       let res;
       try {
@@ -821,7 +843,7 @@ function createLogger() {
           this.csrf,
         );
       } catch (netErr) {
-        this._dateShown = next; // Finish sends it
+        this._dateShown = next; // not stored: Finish sends it
         return;
       }
       if (res.redirected || isRetryableStatus(res.status)) {
@@ -842,16 +864,29 @@ function createLogger() {
             ? message
             : "Couldn\u2019t change the date.";
         this.workoutDate = previous;
+        this._dateShown = previous;
         this._dateTouched = wasTouched;
         return;
       }
-      this._dateShown = next;
-      this._logDate = next;
+      // Stored. The server's own answer is what the field settles on.
+      let stored = next;
       try {
         const data = await res.json();
         this._adoptLogV(data && data.sync_v);
+        if (data && data.log && typeof data.log.date === "string") {
+          stored = data.log.date;
+        }
       } catch (e) {
         this._adoptLogV(undefined);
+      }
+      this._dateShown = stored;
+      this._logDate = stored;
+      // Unless the athlete has moved on to another value meanwhile (a new
+      // choice, not yet stored), the choice is stored: the poll resumes and
+      // Finish sends no date.
+      if (!this._dateTimer && this.workoutDate === next) {
+        this.workoutDate = stored;
+        this._dateTouched = false;
       }
     },
 
@@ -2183,9 +2218,22 @@ function createLogger() {
       if (typeof data.log_date === "string" || data.log_date === null) {
         const learned = this._logDate === null && data.log_date !== null;
         this._logDate = data.log_date;
-        if (learned) {
-          this.workoutDate = data.log_date;
-          this._dateShown = data.log_date;
+        if (learned && !this._dateTimer) {
+          if (
+            this._dateTouched &&
+            this._dateShown &&
+            this._dateShown !== data.log_date
+          ) {
+            // The athlete's choice (corrected offline after this line was
+            // queued) is not what the new log carries: the field keeps it, and
+            // it is sent now that a log exists. The field settles on the
+            // server's answer to that post, never flashing the old date.
+            this._storeDate(this._dateShown, data.log_date, false);
+          } else {
+            this.workoutDate = data.log_date;
+            this._dateShown = data.log_date;
+            this._dateTouched = false;
+          }
         }
       }
       // Checked after the last await: a merge may have renumbered or dropped

@@ -6454,11 +6454,12 @@ def prescription_skip(request, plan_id, pk):
 def _session_log_payload(session, athlete):
     """The designer's ``session_log`` for one day's session (#756).
 
-    ``{"session_id", "date"}`` with ``date`` None when no log exists for the
-    athlete (or it has none), so the designer can show or hide its workout-date
-    control from a write's own response. ``None`` when there is no athlete or
-    no live session (a template, a row with no live day). Reads the newest log
-    by the shared rule (``models.newest_session_logs``).
+    ``{"session_id", "logged", "date"}``: ``logged`` says whether a log exists
+    for the athlete and ``date`` is its date (None when it has none), so "no
+    log" and "a log whose date is NULL" can be told apart. The designer shows or
+    hides its workout-date control from a write's own response. ``None`` when
+    there is no athlete or no live session (a template, a row with no live
+    day). Reads the newest log by the shared rule (``models.newest_session_logs``).
     """
     if athlete is None or session is None:
         return None
@@ -6467,6 +6468,7 @@ def _session_log_payload(session, athlete):
     )
     return {
         "session_id": session.pk,
+        "logged": bool(rows),
         "date": rows[0].isoformat() if rows and rows[0] else None,
     }
 
@@ -6926,6 +6928,10 @@ def session_log_date(request, plan_id, pk):
             402,
             over_limit=True,
         )
+    if plan.status == Plan.Status.ARCHIVED:
+        # An archived program is read-only history: its logs are not the
+        # coach's to re-date (nor the athlete's, see ``_athlete_session_or_404``).
+        return _coach_message_error("This program is archived.", 409)
     athlete = plan.athlete
     if athlete is None:
         return _coach_message_error("Only a client's program has logged workouts.", 409)
@@ -6972,7 +6978,11 @@ def session_log_date(request, plan_id, pk):
     return JsonResponse(
         {
             "ok": True,
-            "session_log": {"session_id": session.pk, "date": new_date.isoformat()},
+            "session_log": {
+                "session_id": session.pk,
+                "logged": True,
+                "date": new_date.isoformat(),
+            },
             "sync_v": sync_v,
         }
     )
