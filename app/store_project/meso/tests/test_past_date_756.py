@@ -50,6 +50,7 @@ from store_project.users.factories import UserFactory
 pytestmark = pytest.mark.django_db
 
 FUTURE_MESSAGE = "The workout date can't be in the future."
+YEAR_MESSAGE = "Check the year in the workout date."
 
 
 def today():
@@ -206,38 +207,66 @@ class TestAthleteCellWriteDate:
         resp = dated_write(client, s, "300 x 5", iso(days_ago(14)), line=2)
         assert resp.json()["new_records"] == []
 
-    def test_a_future_date_is_a_400_and_persists_nothing(self, client):
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            "yesterday",
+            "2026-13-40",
+            20260101,
+            ["x"],
+            "future",
+            "0026-11-30",
+            "1999-12-31",
+        ],
+    )
+    def test_a_bad_date_is_ignored_and_the_line_is_still_saved(self, client, bad):
+        """A bad date must never cost the athlete their typed line (#756).
+
+        The log, if created, is dated today as before, and the response's
+        ``log_date`` tells the page which date was kept.
+        """
         s = seed()
         client.force_login(s.athlete)
-        resp = dated_write(client, s, "225 x 5", iso(days_ago(-3)))
-        assert resp.status_code == 400
-        assert FUTURE_MESSAGE in resp.content.decode()
-        assert not SessionLog.objects.exists()
-        assert not LoggedSet.objects.exists()
+        if bad == "future":
+            bad = iso(days_ago(-3))
+        resp = dated_write(client, s, "225 x 5", bad)
+        assert resp.status_code == 200, resp.content
+        log = the_log(s.session, s.athlete)
+        assert log.date == timezone.localdate()
+        assert resp.json()["log_date"] == iso(timezone.localdate())
+        assert LoggedSet.objects.filter(session_log=log).count() == 1
         from store_project.meso.models import Prescription
 
-        assert not Prescription.objects.filter(
-            exercise_slot=s.squat.exercise_slot, line=1
-        ).exists()
+        assert (
+            Prescription.objects.get(
+                exercise_slot=s.squat.exercise_slot, week=s.week, line=1
+            ).text
+            == "225 x 5"
+        )
 
-    @pytest.mark.parametrize("bad", ["yesterday", "2026-13-40", 20260101, ["x"]])
-    def test_a_malformed_date_is_a_400_and_persists_nothing(self, client, bad):
+    def test_a_bad_date_does_not_move_an_existing_log(self, client):
         s = seed()
         client.force_login(s.athlete)
-        resp = dated_write(client, s, "225 x 5", bad)
-        assert resp.status_code == 400
-        assert not SessionLog.objects.exists()
+        dated_write(client, s, "225 x 5", iso(days_ago(14)))
+        resp = dated_write(client, s, "100 x 5", iso(days_ago(-3)), line=2)
+        assert resp.status_code == 200
+        assert the_log(s.session, s.athlete).date == days_ago(14)
 
-    def test_tomorrow_in_utc_is_allowed_for_an_athlete_ahead_of_utc(self, client):
+    def test_tomorrow_in_utc_is_the_latest_date_a_write_will_use(self, client):
         """The future bound is ``now + 14h`` (UTC+14 is the furthest-ahead zone)."""
         s = seed()
         client.force_login(s.athlete)
         ahead = (timezone.now() + timedelta(hours=14)).date()
         resp = dated_write(client, s, "225 x 5", iso(ahead))
         assert resp.status_code == 200, resp.content
+        assert the_log(s.session, s.athlete).date == ahead
+
+        s2 = seed()
+        client.force_login(s2.athlete)
         beyond = ahead + timedelta(days=1)
-        resp = dated_write(client, s, "230 x 5", iso(beyond), line=2)
-        assert resp.status_code == 400
+        resp = dated_write(client, s2, "230 x 5", iso(beyond))
+        assert resp.status_code == 200
+        assert the_log(s2.session, s2.athlete).date == timezone.localdate()
 
     def test_a_blank_set_with_a_date_creates_no_log(self, client):
         """Never an empty dated PENDING log: the date alone mints nothing."""
@@ -329,6 +358,27 @@ class TestAthleteDateOnly:
         assert log.status == SessionLog.Status.PENDING
         assert log.notes == ""
 
+    @pytest.mark.parametrize("old", ["0026-11-30", "1999-12-31"])
+    def test_a_year_before_2000_is_a_400_in_every_form(self, client, old):
+        s = seed()
+        client.force_login(s.athlete)
+        dated_write(client, s, "225 x 5", iso(days_ago(2)))
+        for body in ({"date": old, "date_only": True}, {"date": old}):
+            resp = log_post(client, s.session, body)
+            assert resp.status_code == 400
+            assert YEAR_MESSAGE in resp.content.decode()
+        log = the_log(s.session, s.athlete)
+        assert log.date == days_ago(2)
+        assert log.status == SessionLog.Status.PENDING
+
+    def test_2000_01_01_is_the_first_accepted_date(self, client):
+        s = seed()
+        client.force_login(s.athlete)
+        dated_write(client, s, "225 x 5", iso(days_ago(2)))
+        resp = log_post(client, s.session, {"date": "2000-01-01", "date_only": True})
+        assert resp.status_code == 200
+        assert the_log(s.session, s.athlete).date.isoformat() == "2000-01-01"
+
     def test_date_only_without_a_date_is_a_400(self, client):
         s = seed()
         client.force_login(s.athlete)
@@ -417,6 +467,17 @@ class TestCoachLogDate:
         resp = post_date(client, date_url(s), iso(days_ago(-3)))
         assert resp.status_code == 400
         assert resp.json()["message"] == FUTURE_MESSAGE
+        log.refresh_from_db()
+        assert log.date == timezone.localdate()
+
+    @pytest.mark.parametrize("old", ["0026-11-30", "1999-12-31"])
+    def test_a_year_before_2000_is_a_400(self, client, old):
+        s = seed()
+        client.force_login(s.coach)
+        log = coach_set(client, s)
+        resp = post_date(client, date_url(s), old)
+        assert resp.status_code == 400
+        assert resp.json()["message"] == YEAR_MESSAGE
         log.refresh_from_db()
         assert log.date == timezone.localdate()
 
