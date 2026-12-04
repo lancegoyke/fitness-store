@@ -81,10 +81,10 @@ LIST_DESCRIPTION = (
 )
 
 GET_DESCRIPTION = (
-    "Read one template from the coach's library, in the same shape create_template "
+    "Read one template from the coach's library, with blocks in the same shape create_template "
     "accepts (blocks, days, exercises, one cell per week). Values that were left "
     'out come back explicitly: blank cells as {"text": ""}, an empty tempo, rest '
-    'or note as "". The result can be passed back to create_template as is. '
+    'or note as "". Its unit, goal and blocks can be passed to create_template unchanged, with a new title. '
     "Pass block (1-based) to "
     "read a single block; a template too large to return whole must be read one "
     "block at a time. Read-only; use it to check an import or to copy a template "

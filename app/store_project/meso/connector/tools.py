@@ -146,9 +146,14 @@ def _clip(text, limit):
     return text[:limit] + "\u2026" if len(text) > limit else text
 
 
+def _ws(text):
+    """Every run of whitespace (newlines, tabs, ...) collapsed to one space."""
+    return " ".join(text.split())
+
+
 def _one_line(text, limit):
     """Newlines collapsed to " / " (blank lines dropped), then clipped."""
-    parts = [part.strip() for part in text.splitlines()]
+    parts = [_ws(part) for part in text.splitlines()]
     return _clip(" / ".join(part for part in parts if part), limit)
 
 
@@ -174,10 +179,15 @@ def _weeks_preview(cells):
     """Every week of a row, ``" | "``-separated; "" when there is nothing to show."""
     if all(not _cell_text(c) and not c["skipped"] for c in cells):
         return ""
-    keys = {(_cell_text(c), c["skipped"]) for c in cells}
+    # Identity is the stored cell (text, sub-lines in order, skipped flag), never
+    # the flattened display string.
+    keys = {(c["text"], tuple(c["lines"]), c["skipped"]) for c in cells}
     if len(keys) == 1 and len(cells) > 1:
         return f"{_cell_preview(cells[0])} (all {len(cells)} weeks)"
-    shown = " | ".join(_cell_preview(c) for c in cells[:SUMMARY_MAX_WEEKS_SHOWN])
+    shown = " | ".join(
+        f"W{n} {_cell_preview(c)}"
+        for n, c in enumerate(cells[:SUMMARY_MAX_WEEKS_SHOWN], start=1)
+    )
     hidden = len(cells) - SUMMARY_MAX_WEEKS_SHOWN
     if hidden > 0:
         shown += f" | \u2026 +{hidden} more weeks"
@@ -187,10 +197,10 @@ def _weeks_preview(cells):
 def _row_lines(row):
     extras = []
     if row["tempo"]:
-        extras.append(f"tempo {row['tempo']}")
+        extras.append(f"tempo {_clip(_ws(row['tempo']), SUMMARY_CELL_CHARS)}")
     if row["rest"]:
-        extras.append(f"rest {row['rest']}")
-    line = f"    - {_clip(row['name'], SUMMARY_NAME_CHARS)}"
+        extras.append(f"rest {_clip(_ws(row['rest']), SUMMARY_CELL_CHARS)}")
+    line = f"    - {_clip(_ws(row['name']), SUMMARY_NAME_CHARS)}"
     if extras:
         line += f" [{', '.join(extras)}]"
     preview = _weeks_preview(row["weeks"])
@@ -228,19 +238,21 @@ def _summary(title, unit, blocks, goal=""):
     At most ``SUMMARY_MAX_LINES`` lines and ``SUMMARY_MAX_CHARS`` characters; the
     title, goal and totals lines always appear, rows are cut from the end.
     """
-    head = [f"{title} ({unit})"]
+    head = [f"{_ws(title)} ({unit})"]
     if goal:
         head.append(f"Goal: {_one_line(goal, SUMMARY_GOAL_CHARS)}")
     head.append(_totals_line(blocks, _counts(blocks)))
     # Each entry is (lines, is_row); block and day headers are entries too.
     entries = []
     for number, block in enumerate(blocks, start=1):
-        header = f"Block {number}: {block['name']} ({block['week_count']} weeks)"
+        name = _ws(block["name"])
+        header = f"Block {number}: {name} ({block['week_count']} weeks)"
         entries.append(([header], False))
         for day in block["days"]:
             label = f"Day {day['day_number']}"
-            if day["name"] and day["name"] != label:
-                label += f" - {day['name']}"
+            day_name = _ws(day["name"])
+            if day_name and day_name != label:
+                label += f" - {day_name}"
             entries.append(([f"  {label}"], False))
             if not day["exercises"]:
                 entries.append((["    (no exercises)"], False))

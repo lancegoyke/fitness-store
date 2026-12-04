@@ -1449,7 +1449,7 @@ def test_summary_has_no_embedded_newlines_or_tabs(coach):
     )["summary_text"]
     assert "\t" not in text and "\r" not in text
     lines = text.splitlines()
-    assert text.count("\n") + 1 == len(lines) == 8
+    assert text.count("\n") + 1 == len(lines) == 7
     assert lines[0] == "T itle 1 (lb)"
     assert lines[1] == "Goal: g x / y"
     assert "Block 1: Blk A B (1 weeks)" in lines
@@ -1474,7 +1474,7 @@ def test_newline_heavy_tempo_cannot_blow_the_physical_line_cap(coach):
     assert len(text.splitlines()) == text.count("\n") + 1
     rows = [ln for ln in text.splitlines() if ln.startswith("    - ")]
     assert len(rows) == 7
-    assert len(text.splitlines()) == 3 + 1 + 1 + 7  # head, block, day, rows
+    assert len(text.splitlines()) == 4 + 7  # title, totals, block, day, then rows
 
 
 def test_get_template_text_recreates_through_the_server_path(token, coach):
