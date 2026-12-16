@@ -34,7 +34,7 @@ Repo files that drive this:
 ## One-time migration from Heroku (app `mastering-fitness`)
 
 Domain stays `mastering.fitness`, so **no third-party reconfiguration is needed**
-(Stripe webhook, Google/Facebook OAuth, SES, Turnstile, the Sites row, and
+(Stripe webhook, Google OAuth, SES, Turnstile, the Sites row, and
 `DOMAIN_URL` are all keyed on the domain, not the host). Only the DNS records move.
 
 ### 0. Prerequisites
@@ -70,7 +70,6 @@ AWS_ACCESS_KEY_ID  AWS_SECRET_ACCESS_KEY
 AWS_SES_ACCESS_KEY_ID  AWS_SES_SECRET_ACCESS_KEY
 AWS_SES_REGION_NAME  AWS_SES_REGION_ENDPOINT  AWS_SES_CONFIGURATION_SET
 STRIPE_PUBLISHABLE_KEY  STRIPE_SECRET_KEY  STRIPE_ENDPOINT_SECRET
-FB_APP_ID  FB_SECRET_KEY
 GOOGLE_CLIENT_ID  GOOGLE_CLIENT_SECRET  GOOGLE_API_KEY
 GOOGLE_ANALYTICS_GTAG_PROPERTY_ID
 CORS_ALLOWED_ORIGINS  DOMAIN_URL  SENTRY_DSN
@@ -196,7 +195,7 @@ The web container's healthcheck performs an internal HTTPS-style GET, so a
 ### 6. Verify, then stand down Heroku
 
 - `curl -fsSI https://mastering.fitness/ | grep -i strict-transport-security`
-- Log in (email + Google + Facebook), load an exercise/program page, submit the
+- Log in (email + Google), load an exercise/program page, submit the
   contact form (Turnstile), and run a Stripe **test**-mode checkout to confirm the
   webhook reaches `https://mastering.fitness/payments/webhook/` and the
   confirmation email sends via SES.

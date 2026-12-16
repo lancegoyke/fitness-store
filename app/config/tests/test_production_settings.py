@@ -25,7 +25,7 @@ def _required_env_vars():
     return names
 
 
-def test_production_settings_import_and_init_sentry():
+def _production_env():
     env = {k: v for k, v in os.environ.items() if not k.startswith("DJANGO_")}
     env.update(dict.fromkeys(_required_env_vars(), "placeholder"))
     env.update(
@@ -37,11 +37,11 @@ def test_production_settings_import_and_init_sentry():
         SENTRY_DSN="https://public@o0.ingest.sentry.io/0",
         SENTRY_AGENT_HINTS="0",
     )
-    code = (
-        "import django; django.setup(); import sentry_sdk; "
-        "assert sentry_sdk.get_client().is_active(), 'sentry not initialised'"
-    )
-    result = subprocess.run(
+    return env
+
+
+def _run(code, env):
+    return subprocess.run(
         [sys.executable, "-c", code],
         cwd=APP_DIR,
         env=env,
@@ -49,4 +49,33 @@ def test_production_settings_import_and_init_sentry():
         text=True,
         timeout=120,
     )
+
+
+def test_production_settings_import_and_init_sentry():
+    code = (
+        "import django; django.setup(); import sentry_sdk; "
+        "assert sentry_sdk.get_client().is_active(), 'sentry not initialised'"
+    )
+    result = _run(code, _production_env())
+    assert result.returncode == 0, result.stderr[-2000:]
+
+
+def test_settings_import_without_facebook_env_vars():
+    """Facebook login is gone, so the app boots without its env vars.
+
+    ``FB_APP_ID`` / ``FB_SECRET_KEY`` come off the box after this ships; a
+    leftover ``get_env_var("FB_*")`` would crash the site at import.
+    """
+    env = _production_env()
+    env.pop("FB_APP_ID", None)
+    env.pop("FB_SECRET_KEY", None)
+    code = (
+        "import django; django.setup(); from django.conf import settings; "
+        "assert 'allauth.socialaccount.providers.facebook' "
+        "not in settings.INSTALLED_APPS, 'facebook provider still installed'; "
+        "assert 'allauth.socialaccount.providers.google' in settings.INSTALLED_APPS; "
+        "assert set(settings.SOCIALACCOUNT_PROVIDERS) == {'google'}, "
+        "settings.SOCIALACCOUNT_PROVIDERS.keys()"
+    )
+    result = _run(code, env)
     assert result.returncode == 0, result.stderr[-2000:]

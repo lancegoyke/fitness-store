@@ -94,9 +94,9 @@ class Phase3LoginTemplateTests(TestCase):
         self.assertContains(self.resp, 'class="box stack auth-card__panel"')
 
     def test_social_buttons_are_full_width_outline_buttons(self):
-        """Google + Facebook migrate to ``.button.outline.block`` (two of them)."""
+        """The Google button is a ``.button.outline.block`` (Facebook is gone)."""
         self.assertContains(self.resp, 'class="button outline block" id="google"')
-        self.assertContains(self.resp, 'class="button outline block" id="facebook"')
+        self.assertNotContains(self.resp, 'id="facebook"')
 
     def test_primary_submit_is_a_full_width_button(self):
         """The email submit is the black full-width primary button."""
@@ -105,7 +105,6 @@ class Phase3LoginTemplateTests(TestCase):
     def test_old_box_login_treatment_is_gone(self):
         """The legacy ``.box.login`` social boxes no longer render on login."""
         self.assertNotContains(self.resp, "box login google")
-        self.assertNotContains(self.resp, "box login facebook")
 
     def test_shared_nav_still_frames_the_card(self):
         """Repointing the template inheritance keeps the shared nav (#358)."""
@@ -130,12 +129,10 @@ class Phase3LoginTemplateTests(TestCase):
             resp, 'href="/accounts/signup/?next=%2Fmeso%2Fclaim%2Fabc%2F"'
         )
 
-    def test_social_login_anchors_and_media_survive(self):
-        """Both provider anchors + the providers media JS survive the migration."""
+    def test_google_anchor_survives_without_facebook_sdk(self):
+        """Google's anchor survives; Facebook's JS SDK loader no longer loads."""
         self.assertContains(self.resp, 'id="google"')
-        self.assertContains(self.resp, 'id="facebook"')
-        # {% providers_media_js %} still emits the Facebook JS SDK loader.
-        self.assertContains(self.resp, "connect.facebook.net")
+        self.assertNotContains(self.resp, "connect.facebook.net")
 
 
 class Phase3NoticePageRegressionTests(TestCase):
@@ -186,9 +183,9 @@ class Phase3SignupTemplateTests(TestCase):
         self.assertContains(self.resp, 'class="box stack auth-card__panel"')
 
     def test_signup_social_buttons_are_full_width_outline_buttons(self):
-        """Google + Facebook migrate to ``.button.outline.block`` (two of them)."""
+        """The Google button is a ``.button.outline.block`` (Facebook is gone)."""
         self.assertContains(self.resp, 'class="button outline block" id="google"')
-        self.assertContains(self.resp, 'class="button outline block" id="facebook"')
+        self.assertNotContains(self.resp, 'id="facebook"')
 
     def test_signup_primary_submit_is_a_full_width_button(self):
         """The email submit is the black full-width primary button."""
@@ -197,7 +194,6 @@ class Phase3SignupTemplateTests(TestCase):
     def test_signup_old_box_login_treatment_is_gone(self):
         """The legacy ``.box.login`` social boxes no longer render on signup."""
         self.assertNotContains(self.resp, "box login google")
-        self.assertNotContains(self.resp, "box login facebook")
 
     def test_signup_has_a_single_password_field(self):
         """``ACCOUNT_SIGNUP_FIELDS`` is ``email* + password1*`` — no confirm field."""
@@ -228,11 +224,10 @@ class Phase3SignupTemplateTests(TestCase):
         resp = self.client.get(reverse("account_signup") + "?next=/dashboard/")
         self.assertContains(resp, "/accounts/login/?next=")
 
-    def test_signup_social_anchors_and_media_survive(self):
-        """Both provider anchors + the providers media JS survive the migration."""
+    def test_signup_google_anchor_survives_without_facebook_sdk(self):
+        """Google's anchor survives; Facebook's JS SDK loader no longer loads."""
         self.assertContains(self.resp, 'id="google"')
-        self.assertContains(self.resp, 'id="facebook"')
-        self.assertContains(self.resp, "connect.facebook.net")
+        self.assertNotContains(self.resp, "connect.facebook.net")
 
 
 class Phase3PasswordResetTemplateTests(TestCase):

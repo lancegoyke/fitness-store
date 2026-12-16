@@ -37,35 +37,19 @@ def test_social_account_adapter_is_configured():
     assert isinstance(adapter, SocialAccountAdapter)
 
 
-@pytest.mark.parametrize(
-    "provider_id,payload",
-    [
-        (
-            "google",
-            {
-                "id": "google-maya",
-                "email": "maya.google@example.com",
-                "email_verified": True,
-                "given_name": "Maya",
-                "family_name": "Okonkwo",
-            },
-        ),
-        (
-            "facebook",
-            {
-                "id": "facebook-maya",
-                "email": "maya.facebook@example.com",
-                "name": "Maya Okonkwo",
-                "first_name": "Maya",
-                "last_name": "Okonkwo",
-            },
-        ),
-    ],
-    ids=["google", "facebook"],
-)
-def test_provider_response_populates_and_persists_name(rf, provider_id, payload):
+def test_google_response_populates_and_persists_name(rf):
     request = _request(rf)
-    sociallogin = _sociallogin(request, provider_id, payload)
+    sociallogin = _sociallogin(
+        request,
+        "google",
+        {
+            "id": "google-maya",
+            "email": "maya.google@example.com",
+            "email_verified": True,
+            "given_name": "Maya",
+            "family_name": "Okonkwo",
+        },
+    )
 
     assert sociallogin.user.name == "Maya Okonkwo"
     sociallogin.save(request)
