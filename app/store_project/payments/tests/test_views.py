@@ -1,3 +1,5 @@
+import json
+import logging
 from unittest import mock
 
 import pytest
@@ -8,6 +10,7 @@ from django.http import HttpResponseRedirect
 from django.http import JsonResponse
 from django.test import Client
 from django.test import RequestFactory
+from stripe.params.checkout import SessionCreateParams
 
 from store_project.payments import views
 from store_project.products.models import Program
@@ -43,6 +46,96 @@ def test_create_checkout_session_view(user: User, program: Program, rf: RequestF
     assert response.status_code == 200
     assert isinstance(response, JsonResponse)
     assert b"sessionId" in response.content
+
+
+# ---------------------------------------------------------------------------
+# create_checkout_session (#776). stripe-python 17 pins API 2026-11-18.endive,
+# which answers a Checkout Session create carrying `payment_method_types` with
+# a 400. The view used to swallow that into a 200 `{"error": ...}`, so store
+# checkout failed for every customer without a log line or a Sentry event.
+# ---------------------------------------------------------------------------
+
+CHECKOUT_URL = "https://checkout.stripe.com/c/pay/cs_test_776"
+
+
+def _create_checkout_session(rf: RequestFactory, user: User, program: Program):
+    request = rf.get(
+        "/payments/create-checkout-session/",
+        {"productSlug": program.slug, "productType": "program"},
+    )
+    request.user = user
+    return views.create_checkout_session(request)
+
+
+def _patch_session_create(**kwargs):
+    kwargs.setdefault("return_value", {"id": "cs_test_776", "url": CHECKOUT_URL})
+    return mock.patch(
+        "store_project.payments.views.stripe.checkout.Session.create", **kwargs
+    )
+
+
+def test_create_checkout_session_omits_payment_method_types(
+    user: User, program: Program, rf: RequestFactory
+):
+    with _patch_session_create() as create:
+        response = _create_checkout_session(rf, user, program)
+
+    assert response.status_code == 200
+    create.assert_called_once()
+    assert "payment_method_types" not in create.call_args.kwargs
+
+
+def test_create_checkout_session_passes_only_params_the_api_accepts(
+    user: User, program: Program, rf: RequestFactory
+):
+    """Every keyword is a create param of the API version stripe-python pins.
+
+    The next stripe-python major pins a newer API version; if that version
+    drops another param we pass, this fails on the Dependabot PR instead of
+    at checkout.
+    """
+    with _patch_session_create() as create:
+        _create_checkout_session(rf, user, program)
+
+    accepted = (
+        SessionCreateParams.__required_keys__ | SessionCreateParams.__optional_keys__
+    )
+    assert set(create.call_args.kwargs) <= accepted
+
+
+def test_create_checkout_session_returns_the_hosted_checkout_url(
+    user: User, program: Program, rf: RequestFactory
+):
+    """payments.js redirects to `url`: Stripe.js dropped redirectToCheckout."""
+    with _patch_session_create():
+        response = _create_checkout_session(rf, user, program)
+
+    assert response.status_code == 200
+    assert json.loads(response.content) == {
+        "sessionId": "cs_test_776",
+        "url": CHECKOUT_URL,
+    }
+
+
+def test_create_checkout_session_stripe_error_is_logged_and_not_200(
+    user: User, program: Program, rf: RequestFactory, caplog
+):
+    error = stripe.InvalidRequestError(
+        "The `payment_method_types` parameter is no longer supported when "
+        "creating a Checkout Session.",
+        "payment_method_types",
+    )
+    with (
+        _patch_session_create(side_effect=error),
+        caplog.at_level(logging.ERROR, logger="store_project.payments.views"),
+    ):
+        response = _create_checkout_session(rf, user, program)
+
+    assert response.status_code == 502
+    assert json.loads(response.content) == {"error": views.CHECKOUT_ERROR_MESSAGE}
+    [record] = [r for r in caplog.records if r.name == "store_project.payments.views"]
+    assert record.levelno == logging.ERROR
+    assert record.exc_info[1] is error
 
 
 def test_stripe_webhook_view_missing_signature(rf: RequestFactory):

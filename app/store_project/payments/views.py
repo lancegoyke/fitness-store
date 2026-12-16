@@ -28,6 +28,9 @@ from store_project.products.models import Program
 User = get_user_model()
 logger = logging.getLogger(__name__)
 
+# Shown to the customer when Checkout can't start; the cause goes to the logs.
+CHECKOUT_ERROR_MESSAGE = "Could not start checkout. Please try again."
+
 
 @require_GET
 def login_to_purchase(request, product_type: str, product_slug: str):
@@ -104,7 +107,9 @@ def create_checkout_session(request):
             success_url=domain_url
             + "payments/success/?session_id={CHECKOUT_SESSION_ID}",
             cancel_url=domain_url + product.get_absolute_url()[1:],
-            payment_method_types=["card"],
+            # No `payment_method_types`: API 2026-09-30.endive and later
+            # reject it (#776). Checkout offers the payment methods enabled
+            # in the Stripe Dashboard instead.
             mode="payment",
             line_items=line_items,
             allow_promotion_codes=True,
@@ -115,9 +120,20 @@ def create_checkout_session(request):
                 # add other pertinent links to download, etc...
             },
         )
-        return JsonResponse({"sessionId": checkout_session["id"]})
-    except Exception as e:
-        return JsonResponse({"error": str(e)})
+        return JsonResponse(
+            {"sessionId": checkout_session["id"], "url": checkout_session["url"]}
+        )
+    except Exception:
+        # Every call in this block goes to Stripe, so a failure here is an
+        # upstream one: log it (and so reach Sentry) and answer 502, never a
+        # silent 200 (#776).
+        logger.exception(
+            "Stripe Checkout Session failed for user %s (%s %s)",
+            request.user.pk,
+            product_type,
+            product_slug,
+        )
+        return JsonResponse({"error": CHECKOUT_ERROR_MESSAGE}, status=502)
 
 
 @csrf_exempt
