@@ -16,6 +16,7 @@ import pytest
 from allauth.account.models import EmailAddress
 from allauth.socialaccount.models import SocialAccount
 from django.apps import apps as django_apps
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core import mail
 from django.urls import NoReverseMatch
@@ -53,7 +54,8 @@ def test_google_login_still_redirects_to_google(client):
     assert resp.status_code == 302
     location = urlparse(resp["Location"])
     assert location.netloc == "accounts.google.com"
-    assert parse_qs(location.query)["client_id"] == ["test-google-client-id"]
+    google_app = settings.SOCIALACCOUNT_PROVIDERS["google"]["APP"]
+    assert parse_qs(location.query)["client_id"] == [google_app["client_id"]]
 
 
 def test_facebook_login_url_is_gone(client):
