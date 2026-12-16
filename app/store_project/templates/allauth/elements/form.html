@@ -1,0 +1,14 @@
+{% load allauth %}
+<form class="stack"
+      method="{{ attrs.method }}"
+      {% if attrs.id %}id="{{ attrs.id }}"{% endif %}
+      {% if attrs.action %}action="{{ attrs.action }}"{% endif %}>
+  {% slot body %}
+  {% endslot %}
+  {% if slots.actions %}
+    <div class="stack">
+      {% slot actions %}
+      {% endslot %}
+    </div>
+  {% endif %}
+</form>

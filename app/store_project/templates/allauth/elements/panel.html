@@ -1,0 +1,13 @@
+{% load allauth %}
+<section class="stack allauth-panel">
+  <h2 class="allauth-page__subheading">{% slot title %}{% endslot %}</h2>
+  {% slot body %}
+  {% endslot %}
+  {% if slots.actions %}
+    <div class="cluster">
+      <div>
+        {% for action in slots.actions %}{{ action }}{% endfor %}
+      </div>
+    </div>
+  {% endif %}
+</section>

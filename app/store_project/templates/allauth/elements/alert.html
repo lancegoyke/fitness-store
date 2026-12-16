@@ -1,0 +1,6 @@
+{% load allauth %}
+<div class="messages">
+  <ul>
+    <li class="box {% if 'error' in attrs.tags or 'danger' in attrs.tags %}error{% elif 'warning' in attrs.tags %}warning{% else %}info{% endif %}">{% slot message %}{% endslot %}</li>
+  </ul>
+</div>

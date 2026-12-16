@@ -2346,3 +2346,32 @@ table tr:nth-child(even) {
     transition: none;
   }
 }
+
+/*
+    ALLAUTH PAGES (passkeys, recovery codes, reauthentication)
+
+    allauth's own pages render through templates/allauth/{layouts,elements}
+    inside the same `.auth-card` as our hand-written auth pages. The passkey
+    list holds a table, so that card widens.
+*/
+.auth-card:has(.table-container) {
+  max-width: 40rem;
+}
+
+/* Page subtitles sit centered under the title, like auth-card headers. */
+.allauth-page > .auth-card__description {
+  text-align: center;
+}
+
+.allauth-page__subheading {
+  font-size: var(--s1);
+}
+
+.allauth-panel + .allauth-panel {
+  border-top: 1px solid var(--accent-line);
+  padding-top: var(--s1);
+}
+
+.allauth-panel .cluster .button {
+  width: auto;
+}
