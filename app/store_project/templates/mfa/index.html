@@ -1,0 +1,66 @@
+{% extends "mfa/base_manage.html" %}
+{% load allauth %}
+{% load i18n %}
+{% comment %}
+  Overrides allauth's mfa/index.html: passkey wording (allauth says "security
+  keys"), and no authenticator-app panel (we only enable webauthn + recovery
+  codes; see MFA_SUPPORTED_TYPES).
+{% endcomment %}
+{% block head_title %}{% trans "Sign-in security" %}{% endblock head_title %}
+{% block content %}
+  {% element h1 tags="mfa,index" %}{% trans "Sign-in security" %}{% endelement %}
+  {% element p %}{% trans "Passkeys let you sign in with Face ID, Touch ID, Windows Hello, or a security key instead of a password." %}{% endelement %}
+  {% if "webauthn" in MFA_SUPPORTED_TYPES %}
+    {% element panel %}
+      {% slot title %}{% translate "Passkeys" %}{% endslot %}
+      {% slot body %}
+        {% if authenticators.webauthn|length %}
+          {% element p %}{% blocktranslate count count=authenticators.webauthn|length %}You have {{ count }} passkey.{% plural %}You have {{ count }} passkeys.{% endblocktranslate %}{% endelement %}
+        {% else %}
+          {% element p %}{% translate "You haven't added a passkey yet." %}{% endelement %}
+        {% endif %}
+      {% endslot %}
+      {% slot actions %}
+        {% if authenticators.webauthn|length %}
+          {% url 'mfa_list_webauthn' as webauthn_list_url %}
+          {% element button href=webauthn_list_url %}{% translate "Manage passkeys" %}{% endelement %}
+        {% else %}
+          {% url 'mfa_add_webauthn' as webauthn_add_url %}
+          {% element button href=webauthn_add_url %}{% translate "Add a passkey" %}{% endelement %}
+        {% endif %}
+      {% endslot %}
+    {% endelement %}
+  {% endif %}
+  {% if "recovery_codes" in MFA_SUPPORTED_TYPES %}
+    {% with total_count=authenticators.recovery_codes.generate_codes|length unused_count=authenticators.recovery_codes.get_unused_codes|length %}
+      {% element panel %}
+        {% slot title %}{% translate "Recovery codes" %}{% endslot %}
+        {% slot body %}
+          {% if authenticators.recovery_codes %}
+            {% element p %}{% blocktranslate count unused_count=unused_count %}{{ unused_count }} of {{ total_count }} recovery code left. Each one gets you in once if you lose your passkey.{% plural %}{{ unused_count }} of {{ total_count }} recovery codes left. Each one gets you in once if you lose your passkey.{% endblocktranslate %}{% endelement %}
+          {% else %}
+            {% element p %}{% translate "Recovery codes get you in if you lose your passkey. They appear once you've added a passkey." %}{% endelement %}
+          {% endif %}
+        {% endslot %}
+        {% if is_mfa_enabled %}
+          {% if authenticators.recovery_codes %}
+            {% if unused_count > 0 and not MFA_RECOVERY_CODES_SHOW_ONCE %}
+              {% slot actions %}
+                {% url 'mfa_view_recovery_codes' as view_url %}
+                {% element button href=view_url tags="panel" %}{% translate "View" %}{% endelement %}
+              {% endslot %}
+              {% slot actions %}
+                {% url 'mfa_download_recovery_codes' as download_url %}
+                {% element button href=download_url tags="secondary,panel" %}{% translate "Download" %}{% endelement %}
+              {% endslot %}
+            {% endif %}
+          {% endif %}
+          {% slot actions %}
+            {% url 'mfa_generate_recovery_codes' as generate_url %}
+            {% element button href=generate_url tags="secondary,panel" %}{% translate "Generate new codes" %}{% endelement %}
+          {% endslot %}
+        {% endif %}
+      {% endelement %}
+    {% endwith %}
+  {% endif %}
+{% endblock content %}

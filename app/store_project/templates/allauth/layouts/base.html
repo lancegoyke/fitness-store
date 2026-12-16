@@ -13,6 +13,10 @@
   {% block extra_head %}{% endblock extra_head %}
 {% endblock header %}
 
+{# Auth pages: tinted page behind the card, no newsletter signup. #}
+{% block body_attrs %} class="auth-shell"{% endblock body_attrs %}
+{% block newsletter %}{% endblock newsletter %}
+
 {% block layout %}
   <div class="stack center auth-card">
     {% include '_messages.html' %}

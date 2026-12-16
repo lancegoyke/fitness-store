@@ -74,3 +74,41 @@ def test_reauthenticate_page_is_styled():
     resp = _client(fresh_auth=False).get(reverse("mfa_add_webauthn"), follow=True)
     html = _assert_site_styled(resp)
     assert "Confirm Access" in html
+
+
+# --- Auth-page polish (tinted shell, no newsletter, passkey-first 2FA) ---
+
+
+@pytest.mark.parametrize(
+    "url_name", ["account_login", "account_signup", "account_reset_password"]
+)
+def test_anonymous_auth_pages_use_auth_shell_without_newsletter(client, url_name):
+    html = client.get(reverse(url_name)).content.decode()
+    assert '<body class="auth-shell">' in html
+    assert "Product Updates" not in html
+
+
+@pytest.mark.parametrize("url_name", ["mfa_index", "mfa_list_webauthn"])
+def test_allauth_pages_use_auth_shell_without_newsletter(url_name):
+    html = _assert_site_styled(_client().get(reverse(url_name)))
+    assert '<body class="auth-shell">' in html
+    assert "Product Updates" not in html
+
+
+def test_content_pages_keep_newsletter(client):
+    html = client.get("/").content.decode()
+    assert "Product Updates" in html
+    assert "auth-shell" not in html
+
+
+def test_mfa_pages_say_passkey_not_security_key():
+    for url_name in ["mfa_index", "mfa_list_webauthn", "mfa_add_webauthn"]:
+        html = _client().get(reverse(url_name)).content.decode()
+        assert "Passkey" in html or "passkey" in html
+        assert "Security Key" not in html
+
+
+def test_add_passkey_form_defaults_to_passwordless():
+    html = _client().get(reverse("mfa_add_webauthn")).content.decode()
+    tag = re.search(r'<input[^>]*name="passwordless"[^>]*>', html).group(0)
+    assert "checked" in tag

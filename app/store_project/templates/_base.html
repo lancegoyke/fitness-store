@@ -33,7 +33,7 @@
     {% endblock header %}
   </head>
 
-  <body>
+  <body{% block body_attrs %}{% endblock body_attrs %}>
 
     {% if not claim_invite %}{% include '_nav.html' %}{% endif %}
 
@@ -53,7 +53,7 @@
   <!-- .content -->
 
     <div class="stack-page">
-      {% if not claim_invite %}{% include '_newsletter.html' %}{% endif %}
+      {% block newsletter %}{% if not claim_invite %}{% include '_newsletter.html' %}{% endif %}{% endblock newsletter %}
       {% include '_footer.html' %}
     </div>
 

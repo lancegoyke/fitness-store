@@ -4,10 +4,8 @@
   {% slot body %}
   {% endslot %}
   {% if slots.actions %}
-    <div class="cluster">
-      <div>
-        {% for action in slots.actions %}{{ action }}{% endfor %}
-      </div>
+    <div class="allauth-actions">
+      {% for action in slots.actions %}{{ action }}{% endfor %}
     </div>
   {% endif %}
 </section>

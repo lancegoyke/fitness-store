@@ -402,7 +402,7 @@ class Phase3SecondTierAuthPageTests(TestCase):
         self.assertContains(resp, CARD_PANEL)
         # A fresh user has no linked accounts (so no CSRF-bearing remove form);
         # the always-present "add a provider" footer confirms the migration.
-        self.assertContains(resp, "Add a 3rd Party Account")
+        self.assertContains(resp, "Connect another account")
 
     def test_socialaccount_login_cancelled_renders_the_card(self):
         resp = self.client.get(reverse("socialaccount_login_cancelled"))

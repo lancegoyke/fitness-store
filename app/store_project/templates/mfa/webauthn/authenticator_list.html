@@ -1,0 +1,49 @@
+{% extends "mfa/webauthn/base.html" %}
+{% load i18n %}
+{% load allauth %}
+{% load humanize %}
+{% comment %}Overrides allauth's list: passkey wording, nicer columns.{% endcomment %}
+{% block content %}
+  {% element h1 %}{% trans "Passkeys" %}{% endelement %}
+  {% if authenticators|length == 0 %}
+    {% element p %}{% blocktranslate %}You haven't added a passkey yet.{% endblocktranslate %}{% endelement %}
+  {% else %}
+    {% element table %}
+      {% element thead %}
+        {% element th %}{% translate "Name" %}{% endelement %}
+        {% element th %}{% translate "Activity" %}{% endelement %}
+        {% element th %}<span class="visually-hidden">{% translate "Actions" %}</span>{% endelement %}
+      {% endelement %}
+      {% element tbody %}
+        {% for authenticator in authenticators %}
+          {% element tr %}
+            {% element td %}
+              <strong>{{ authenticator }}</strong>
+              {% if authenticator.wrap.is_passwordless is True %}
+                {% element badge tags="mfa,key,primary" %}{% translate "Passkey" %}{% endelement %}
+              {% elif authenticator.wrap.is_passwordless is False %}
+                {% element badge tags="mfa,key,secondary" %}{% translate "Second factor only" %}{% endelement %}
+              {% endif %}
+            {% endelement %}
+            {% element td %}
+              <span class="allauth-meta">{% blocktranslate with created_at=authenticator.created_at|date:"M j, Y" %}Added {{ created_at }}{% endblocktranslate %}</span>
+              <span class="allauth-meta">{% if authenticator.last_used_at %}{% blocktranslate with last_used=authenticator.last_used_at|naturaltime %}Last used {{ last_used }}{% endblocktranslate %}{% else %}{% translate "Not used yet" %}{% endif %}</span>
+            {% endelement %}
+            {% element td align="right" %}
+              {% url 'mfa_edit_webauthn' pk=authenticator.pk as edit_url %}
+              {% element button tags="mfa,authenticator,edit,tool,outline" href=edit_url %}{% translate "Rename" %}{% endelement %}
+              {% url 'mfa_remove_webauthn' pk=authenticator.pk as remove_url %}
+              {% element button tags="mfa,authenticator,danger,delete,tool" href=remove_url %}{% translate "Remove" %}{% endelement %}
+            {% endelement %}
+          {% endelement %}
+        {% endfor %}
+      {% endelement %}
+    {% endelement %}
+  {% endif %}
+  <div class="allauth-actions">
+    {% url 'mfa_add_webauthn' as add_url %}
+    {% element button href=add_url tags="tool" %}{% translate "Add a passkey" %}{% endelement %}
+    {% url 'mfa_index' as index_url %}
+    {% element button href=index_url tags="tool,outline" %}{% translate "Back" %}{% endelement %}
+  </div>
+{% endblock %}

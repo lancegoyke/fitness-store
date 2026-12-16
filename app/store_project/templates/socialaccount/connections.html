@@ -31,7 +31,7 @@
           {% endwith %}
         {% endfor %}
 
-        <button class="button block" type="submit">{% trans 'Remove' %}</button>
+        <button class="button outline danger block" type="submit">{% trans 'Remove' %}</button>
       </fieldset>
     </form>
   {% else %}
@@ -40,15 +40,11 @@
 {% endblock auth_body %}
 
 {% block auth_footer %}
-  <div class="or-separator">
-    <div></div>
-    <i>{% trans "or" %}</i>
-    <div></div>
-  </div>
+  <hr class="auth-divider">
 
-  <h2 class="text-center">{% trans 'Add a 3rd Party Account' %}</h2>
+  <h2 class="auth-subheading">{% trans 'Connect another account' %}</h2>
 
-  <ul class="socialaccount_providers">
+  <ul class="socialaccount_providers auth-provider-list">
     {% include "socialaccount/snippets/provider_list.html" with process="connect" %}
   </ul>
 

@@ -268,6 +268,7 @@ ACCOUNT_EMAIL_CONFIRMATION_EXPIRE_DAYS = 7
 # /backside/ (see store_project/users/staff_passkey.py).
 MFA_SUPPORTED_TYPES = ["webauthn", "recovery_codes"]
 MFA_PASSKEY_LOGIN_ENABLED = True
+MFA_FORMS = {"add_webauthn": "store_project.users.mfa_forms.AddPasskeyForm"}
 STAFF_REQUIRE_PASSKEY = True
 ACCOUNT_RATE_LIMITS = {"login_failed": "9/10m/ip,5/5m/key"}
 SOCIALACCOUNT_QUERY_EMAIL = True
