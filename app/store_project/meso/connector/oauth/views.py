@@ -75,7 +75,24 @@ def _carries_nul(request):
     return False
 
 
-def gated(view, *, csrf=False, refuse_nul=False):
+SUPPORTED_GRANTS = frozenset({"authorization_code", "refresh_token"})
+
+
+def _unsupported_grant(request):
+    """True for a token POST naming a grant type we do not support.
+
+    The library's ``TokenView.post`` reads ``request.POST["device_code"]``
+    unguarded when ``grant_type`` is the device-code URN, so that grant without
+    a ``device_code`` was a 500. Only the grants in ``OAUTH2_PROVIDER`` are
+    supported; a missing ``grant_type`` is left to the library (400).
+    """
+    if request.method != "POST":
+        return False
+    grant = request.POST.get("grant_type")
+    return grant is not None and grant not in SUPPORTED_GRANTS
+
+
+def gated(view, *, csrf=False, refuse_nul=False, supported_grants_only=False):
     """Wrap a view function so it answers 404 while the connector is off.
 
     The wrapper is ``csrf_exempt`` so Django's CSRF middleware (which runs
@@ -87,6 +104,9 @@ def gated(view, *, csrf=False, refuse_nul=False):
 
     ``refuse_nul=True`` (the OAuth endpoints) answers 400 ``invalid_request``
     for a request carrying a NUL byte; see ``_carries_nul``.
+
+    ``supported_grants_only=True`` (the token endpoint) answers 400
+    ``unsupported_grant_type`` for any other grant; see ``_unsupported_grant``.
     """
     inner = csrf_protect(view) if csrf else view
 
@@ -99,6 +119,14 @@ def gated(view, *, csrf=False, refuse_nul=False):
                 {
                     "error": "invalid_request",
                     "error_description": "Request contains a NUL byte.",
+                },
+                status=400,
+            )
+        if supported_grants_only and _unsupported_grant(request):
+            return JsonResponse(
+                {
+                    "error": "unsupported_grant_type",
+                    "error_description": "Only authorization_code and refresh_token are supported.",
                 },
                 status=400,
             )
