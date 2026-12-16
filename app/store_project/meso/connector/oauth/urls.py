@@ -45,23 +45,27 @@ oauth_patterns = [
     ),
     path(
         "meso/oauth/authorize/",
-        gated(views.ConnectorAuthorisationView.as_view(), csrf=True),
+        gated(views.ConnectorAuthorisationView.as_view(), csrf=True, refuse_nul=True),
         name="authorize",
     ),
-    path("meso/oauth/token/", gated(dot.TokenView.as_view()), name="token"),
+    path(
+        "meso/oauth/token/",
+        gated(dot.TokenView.as_view(), refuse_nul=True),
+        name="token",
+    ),
     path(
         "meso/oauth/revoke_token/",
-        gated(dot.RevokeTokenView.as_view()),
+        gated(dot.RevokeTokenView.as_view(), refuse_nul=True),
         name="revoke-token",
     ),
     path(
         "meso/oauth/register/",
-        gated(views.RegistrationView.as_view()),
+        gated(views.RegistrationView.as_view(), refuse_nul=True),
         name="dcr-register",
     ),
     path(
         "meso/oauth/register/<str:client_id>/",
-        gated(views.RegistrationManagementStub.as_view()),
+        gated(views.RegistrationManagementStub.as_view(), refuse_nul=True),
         name="dcr-register-management",
     ),
 ]

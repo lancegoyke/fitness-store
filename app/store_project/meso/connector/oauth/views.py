@@ -52,7 +52,30 @@ from .registration import validate_registration
 MAX_REGISTRATION_BODY = 16 * 1024
 
 
-def gated(view, *, csrf=False):
+def _carries_nul(request):
+    """True when the path, query string or body carries a NUL byte.
+
+    Postgres refuses text containing NUL (``DataError``) and the OAuth library
+    looks parameters up without Django forms (which would reject them), so an
+    unchecked ``client_id=abc%00`` became a 500. Form bodies are checked through
+    ``request.POST``, the same mapping the library reads its parameters from;
+    JSON bodies (registration) are checked raw, escape included.
+    """
+    nul = "\x00"
+    if nul in request.path:
+        return True
+    if any(nul in k or nul in v for k, vs in request.GET.lists() for v in vs):
+        return True
+    content_type = request.content_type or ""
+    if content_type == "application/json":
+        body = request.body.lower()
+        return b"\x00" in body or b"\\u0000" in body
+    if content_type in ("application/x-www-form-urlencoded", "multipart/form-data"):
+        return any(nul in k or nul in v for k, vs in request.POST.lists() for v in vs)
+    return False
+
+
+def gated(view, *, csrf=False, refuse_nul=False):
     """Wrap a view function so it answers 404 while the connector is off.
 
     The wrapper is ``csrf_exempt`` so Django's CSRF middleware (which runs
@@ -61,6 +84,9 @@ def gated(view, *, csrf=False):
     enforced after the flag check, for views that need it. Views that are exempt
     anyway (token, revoke, registration) pass ``csrf=False`` and keep their own
     exemption: ``functools.wraps`` copies the library's markers across.
+
+    ``refuse_nul=True`` (the OAuth endpoints) answers 400 ``invalid_request``
+    for a request carrying a NUL byte; see ``_carries_nul``.
     """
     inner = csrf_protect(view) if csrf else view
 
@@ -68,6 +94,14 @@ def gated(view, *, csrf=False):
     def wrapper(request, *args, **kwargs):
         if not connector_enabled():
             raise Http404("Not found")
+        if refuse_nul and _carries_nul(request):
+            return JsonResponse(
+                {
+                    "error": "invalid_request",
+                    "error_description": "Request contains a NUL byte.",
+                },
+                status=400,
+            )
         return inner(request, *args, **kwargs)
 
     wrapper.csrf_exempt = True

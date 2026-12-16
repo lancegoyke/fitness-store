@@ -215,6 +215,8 @@ jobs:
       # subquery, the notes regex and the training-date order must hold on Postgres.
       # test_past_date_756_postgres is #756's new log writes and reads: a row lock
       # PostgreSQL refuses (nullable outer join) is invisible on SQLite.
+      # test_connector_oauth_nul is the 2026-12-15 OAuth 500: a NUL byte in an
+      # OAuth parameter is a DataError on Postgres only (SQLite stores it).
       # Add a new Postgres-only file here in the same commit that creates it.
       - name: Run the PostgreSQL-only tests
         run: |
@@ -245,4 +247,5 @@ jobs:
             app/store_project/meso/tests/test_coach_athlete_collision_postgres.py \
             app/store_project/meso/tests/test_coach_logs_709.py \
             app/store_project/meso/tests/test_live_sync_postgres.py \
-            app/store_project/meso/tests/test_training_log_700.py
+            app/store_project/meso/tests/test_training_log_700.py \
+            app/store_project/meso/tests/test_connector_oauth_nul.py
