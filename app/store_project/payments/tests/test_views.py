@@ -300,3 +300,84 @@ def test_stripe_webhook_payment_session_unknown_product_grants_nothing(user: Use
     assert Program.objects.count() == program_count
     assert not user.user_permissions.exists()
     assert mail.outbox == []
+
+
+# ---------------------------------------------------------------------------
+# Scanner-triggered 500s (Sentry MASTERING-FITNESS-6E/6F/6G). Bad input must
+# answer 4xx and never reach Stripe.
+# ---------------------------------------------------------------------------
+
+
+def _checkout_get(user: User, **params):
+    client = Client(raise_request_exception=False)
+    client.force_login(user)
+    with _patch_session_create() as create:
+        response = client.get("/payments/create-checkout-session/", params)
+    return response, create
+
+
+def test_create_checkout_session_unknown_program_is_404(user: User):
+    response, create = _checkout_get(
+        user, productType="program", productSlug="no-such-program"
+    )
+    assert response.status_code == 404
+    create.assert_not_called()
+
+
+def test_create_checkout_session_unknown_book_is_404(user: User):
+    response, create = _checkout_get(
+        user, productType="book", productSlug="no-such-book"
+    )
+    assert response.status_code == 404
+    create.assert_not_called()
+
+
+@pytest.mark.parametrize("params", [{}, {"productType": "bogus", "productSlug": "x"}])
+def test_create_checkout_session_bad_product_type_is_400(user: User, params):
+    response, create = _checkout_get(user, **params)
+    assert response.status_code == 400
+    create.assert_not_called()
+
+
+def test_create_checkout_session_logged_out_still_redirects_to_login():
+    client = Client(raise_request_exception=False)
+    response = client.get(
+        "/payments/create-checkout-session/",
+        {"productType": "program", "productSlug": "nope"},
+    )
+    assert response.status_code == 302
+    assert response.url.startswith("/accounts/login/")
+
+
+def _patch_list_line_items(**kwargs):
+    return mock.patch(
+        "store_project.payments.views.stripe.checkout.Session.list_line_items",
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("query", ["", "?session_id=", "?session_id=%20"])
+def test_success_view_without_session_id_redirects_and_skips_stripe(query):
+    client = Client(raise_request_exception=False)
+    with _patch_list_line_items() as list_line_items:
+        response = client.get(f"/payments/success/{query}")
+    assert response.status_code == 302
+    assert response.url == "/"
+    list_line_items.assert_not_called()
+
+
+def test_success_view_stripe_rejected_session_id_is_404():
+    client = Client(raise_request_exception=False)
+    error = stripe.InvalidRequestError("No such checkout.session: 'x'", "session")
+    with _patch_list_line_items(side_effect=error):
+        response = client.get("/payments/success/?session_id=cs_test_missing")
+    assert response.status_code == 404
+
+
+def test_success_view_renders_line_items():
+    client = Client(raise_request_exception=False)
+    item = mock.Mock(description="Big Program", amount_total=1999)
+    with _patch_list_line_items(return_value=mock.Mock(data=[item])):
+        response = client.get("/payments/success/?session_id=cs_test_ok")
+    assert response.status_code == 200
+    assert b"Big Program" in response.content
