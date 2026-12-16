@@ -1,7 +1,12 @@
 # Production stack for the Hetzner box (deploy tool sets COMPOSE_FILE to this
 # via .deployment.env). /srv/fitness-store/.env supplies both the compose
 # ${VAR} interpolation below and the container env_file. The web service joins
-# the shared external `proxy` network under the alias the Caddy site expects.
+# the external `fitness-store-edge` network under the alias the Caddy site
+# expects. It is deliberately NOT on the shared `proxy` network, which every
+# other app's web container is on: after the 2026-12-15 intrusion, a compromise
+# of this app must not be able to reach the others. Caddy joins both networks
+# (deploy repo infra/caddy/docker-compose.yml). One-time setup on a new box:
+#   docker network create fitness-store-edge
 name: fitness-store
 
 services:
@@ -89,7 +94,7 @@ services:
           memory: 512M
     networks:
       default: {}
-      proxy:
+      fitness-store-edge:
         aliases:
           - fitness-store-web
 
@@ -130,5 +135,5 @@ volumes:
   redis_data:
 
 networks:
-  proxy:
+  fitness-store-edge:
     external: true
