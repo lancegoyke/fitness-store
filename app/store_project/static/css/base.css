@@ -615,6 +615,13 @@ ul.errorlist {
   color: inherit;
 }
 
+/* ...except buttons: `.box > *` ties `.button` on specificity and comes later,
+   so a solid button placed directly in a box (e.g. allauth's recovery-code
+   page) went black-on-black. Variants (.outline, .error, …) still win below. */
+.box > .button {
+  color: var(--main-color-light-gray);
+}
+
 .errorlist li {
   background-color: var(--error);
 }
