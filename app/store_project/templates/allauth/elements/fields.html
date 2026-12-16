@@ -1,0 +1,25 @@
+{% comment %}
+  Renders an allauth form the way our hand-written auth pages do: one `.stack`
+  per field (label, input, help, errors), hidden inputs bare, checkboxes inline.
+{% endcomment %}
+{% if attrs.form.non_field_errors %}
+  <div class="messages">{{ attrs.form.non_field_errors }}</div>
+{% endif %}
+{% for field in attrs.form %}
+  {% if field.is_hidden %}
+    {{ field }}
+  {% elif field.widget_type == "checkbox" %}
+    <div class="stack">
+      <label class="form-control">{{ field }} {{ field.label }}</label>
+      {% if field.help_text %}<p class="help-text">{{ field.help_text|safe }}</p>{% endif %}
+      {{ field.errors }}
+    </div>
+  {% else %}
+    <div class="stack">
+      <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+      {{ field }}
+      {% if field.help_text %}<p class="help-text">{{ field.help_text|safe }}</p>{% endif %}
+      {{ field.errors }}
+    </div>
+  {% endif %}
+{% endfor %}

@@ -1,0 +1,27 @@
+{% extends "_base.html" %}
+
+{% comment %}
+  Site shell for every allauth page we don't hand-write (passkeys / 2FA,
+  recovery codes, reauthentication, …). allauth renders those through
+  `allauth/layouts/*` + `allauth/elements/*`; overriding both puts them in the
+  same auth card as `account/base_auth_card.html` instead of allauth's bare
+  unstyled HTML.
+{% endcomment %}
+
+{% block header %}
+  {{ block.super }}
+  {% block extra_head %}{% endblock extra_head %}
+{% endblock header %}
+
+{% block layout %}
+  <div class="stack center auth-card">
+    {% include '_messages.html' %}
+    <div class="box stack auth-card__panel allauth-page">
+      {% block content %}{% endblock content %}
+    </div>
+  </div>
+{% endblock layout %}
+
+{% block javascript %}
+  {% block extra_body %}{% endblock extra_body %}
+{% endblock javascript %}
