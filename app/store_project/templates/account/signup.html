@@ -61,11 +61,4 @@
   <a class="button outline block" id="google" href="{% provider_login_url "google" next=redirect_field_value %}">
     {% trans "Sign up with Google" %}
   </a>
-  <a class="button outline block" id="facebook" href="{% provider_login_url "facebook" method="js_sdk" next=redirect_field_value %}">
-    {% trans "Continue with Facebook" %}
-  </a>
 {% endblock auth_footer %}
-
-{% block javascript %}
-  {% providers_media_js %}
-{% endblock javascript %}

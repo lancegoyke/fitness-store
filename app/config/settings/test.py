@@ -5,8 +5,6 @@ import os
 # Set environment variables for testing BEFORE importing base settings
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "test-access-key")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "test-secret-key")
-os.environ.setdefault("FB_APP_ID", "test-fb-app-id")
-os.environ.setdefault("FB_SECRET_KEY", "test-fb-secret")
 os.environ.setdefault("GOOGLE_CLIENT_ID", "test-google-client-id")
 os.environ.setdefault("GOOGLE_CLIENT_SECRET", "test-google-secret")
 os.environ.setdefault("STRIPE_ENDPOINT_SECRET", "test-stripe-endpoint-secret")

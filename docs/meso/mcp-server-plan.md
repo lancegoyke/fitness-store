@@ -315,7 +315,7 @@ Sources:
 ## 4. Django as the OAuth authorization server
 
 Both candidates run on Django sessions, so the existing allauth login (email,
-Google, Facebook) is what a coach sees when the authorize page needs a login.
+Google) is what a coach sees when the authorize page needs a login.
 
 Installed: `django-allauth` 65.22.0 (65.23.0 is out), Django 6.0.10, oauthlib
 4.0.1, pyjwt 2.15.1. DOT 3.4.2 (released today) requires `django>=4.2`,

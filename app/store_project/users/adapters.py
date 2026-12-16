@@ -78,11 +78,12 @@ class AccountAdapter(DefaultAccountAdapter):
 
 
 class SocialAccountAdapter(DefaultSocialAccountAdapter):
-    """Populate an empty account name from either provider's profile fields.
+    """Populate an empty account name from the provider's profile fields.
 
-    Google supplies only given/family names while Facebook supplies both those
-    fields and ``name``. An existing name is never replaced, so a name the user
-    typed remains authoritative.
+    Uses ``name`` when the provider sends it, else ``first_name last_name``
+    (Google supplies only given/family names, which allauth maps onto those).
+    An existing name is never replaced, so a name the user typed remains
+    authoritative.
     """
 
     def populate_user(self, request, sociallogin, data):

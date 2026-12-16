@@ -67,13 +67,9 @@
   <a class="button outline block" id="google" href="{% provider_login_url "google" next=redirect_field_value %}">
     {% trans "Sign in with Google" %}
   </a>
-  <a class="button outline block" id="facebook" href="{% provider_login_url "facebook" method="js_sdk" next=redirect_field_value %}">
-    {% trans "Sign in with Facebook" %}
-  </a>
 {% endblock auth_footer %}
 
 {% block javascript %}
-  {% providers_media_js %}
   {% if PASSKEY_LOGIN_ENABLED %}
     {% include "mfa/webauthn/snippets/login_script.html" with button_id="passkey_login" %}
   {% endif %}

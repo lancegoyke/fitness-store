@@ -112,7 +112,6 @@ INSTALLED_APPS = [
     "allauth.account",
     "allauth.mfa",
     "allauth.socialaccount",
-    "allauth.socialaccount.providers.facebook",
     "allauth.socialaccount.providers.google",
     "corsheaders",
     "django_q",
@@ -274,26 +273,13 @@ ACCOUNT_RATE_LIMITS = {"login_failed": "9/10m/ip,5/5m/key"}
 SOCIALACCOUNT_QUERY_EMAIL = True
 SOCIALACCOUNT_EMAIL_REQUIRED = True
 SOCIALACCOUNT_STORE_TOKENS = False
-# Carries Google/Facebook profile names into User.name when it is still empty.
+# Carries Google profile names into User.name when it is still empty.
 SOCIALACCOUNT_ADAPTER = "store_project.users.adapters.SocialAccountAdapter"
 AUTHENTICATION_BACKENDS = [
     "django.contrib.auth.backends.ModelBackend",
     "allauth.account.auth_backends.AuthenticationBackend",
 ]
 SOCIALACCOUNT_PROVIDERS = {
-    "facebook": {
-        "APP": {
-            "client_id": get_env_var("FB_APP_ID"),
-            "secret": get_env_var("FB_SECRET_KEY"),
-        },
-        "METHOD": "js_sdk",
-        "SCOPE": [
-            "email",
-            "public_profile",
-        ],
-        "EXCHANGE_TOKEN": False,
-        "VERIFIED_EMAIL": False,
-    },
     "google": {
         "APP": {
             "client_id": get_env_var("GOOGLE_CLIENT_ID"),

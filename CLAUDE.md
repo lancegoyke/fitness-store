@@ -125,7 +125,7 @@ Abstract base class at `app/store_project/products/models.py:39` with status fie
 Django admin is accessible at `/backside/` (not `/admin/`) for security. The `/admin/` URL is a honeypot trap.
 
 ### Authentication
-Uses django-allauth with email-only login, social authentication (Facebook, Google), and custom user display functions.
+Uses django-allauth with email-only login, Google social login, passkeys, and custom user display functions.
 
 ## Key Technologies
 - Django 5.2+ with PostgreSQL database
@@ -146,7 +146,7 @@ full, annotated list. Key variables needed for local development:
 - `STRIPE_PUBLISHABLE_KEY` and `STRIPE_SECRET_KEY` (test mode)
 - Database credentials for PostgreSQL (`SQL_PORT=5434` for the dev container)
 - `REDIS_URL=redis://localhost:6334/0` (dev Redis; sessions live in the cache)
-- Social auth keys for Facebook and Google
+- Google social auth keys (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`)
 - AWS credentials for S3 storage
 - Optional Meso features: `ANTHROPIC_API_KEY` and `MESO_*` (all no-ops when unset)
 
