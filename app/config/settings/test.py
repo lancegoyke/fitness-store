@@ -82,7 +82,9 @@ stripe.Customer.create = _autospec_stripe_mock(stripe.Customer.create, id="cus_t
 stripe.Customer.retrieve = _autospec_stripe_mock(
     stripe.Customer.retrieve, id="cus_test"
 )
-stripe.checkout.Session.create = unittest.mock.Mock(return_value={"id": "cs_test"})
+stripe.checkout.Session.create = unittest.mock.Mock(
+    return_value={"id": "cs_test", "url": "https://checkout.stripe.com/c/pay/cs_test"}
+)
 stripe.checkout.Session.list_line_items = unittest.mock.Mock(
     return_value=unittest.mock.Mock(
         data=[unittest.mock.Mock(description="Test Product", amount_total=1000)]
