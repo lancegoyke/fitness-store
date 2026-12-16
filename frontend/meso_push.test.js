@@ -193,3 +193,98 @@ describe("enable(): the in-flight guard for a second call before the first resol
     expect(global.fetch).toHaveBeenCalledTimes(1); // the subscribe POST, not doubled
   });
 });
+
+describe("subscribe(): a rotated VAPID key", () => {
+  // A browser subscription is bound to the applicationServerKey it was made
+  // with. After the server's VAPID key changes, the push service rejects every
+  // push to an old-key subscription (403, which the server does not prune), so
+  // re-POSTing the browser's existing subscription would silently end that
+  // device's notifications. subscribe() must drop a subscription whose key
+  // differs from the page's and make a fresh one with the current key.
+
+  function keyBytes(b64url) {
+    const padding = "=".repeat((4 - (b64url.length % 4)) % 4);
+    const raw = atob((b64url + padding).replace(/-/g, "+").replace(/_/g, "/"));
+    return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+  }
+  const OTHER_KEY = "BAUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU";
+
+  // An existing browser subscription; `key` is what options.applicationServerKey
+  // reports (an ArrayBuffer, as in browsers), or undefined when not exposed.
+  function existingSub(key) {
+    return {
+      endpoint: "https://push.example/old",
+      options: key === undefined ? {} : { applicationServerKey: keyBytes(key).buffer },
+      unsubscribe: vi.fn().mockResolvedValue(true),
+      toJSON: () => ({ endpoint: "https://push.example/old" }),
+    };
+  }
+
+  function stubWithExisting(sub) {
+    const fresh = { toJSON: () => ({ endpoint: "https://push.example/new" }) };
+    const pushManager = {
+      getSubscription: vi.fn().mockResolvedValue(sub),
+      subscribe: vi.fn().mockResolvedValue(fresh),
+    };
+    Object.defineProperty(window.navigator, "serviceWorker", {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager }) },
+    });
+    window.PushManager = function () {};
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+    return pushManager;
+  }
+
+  // The page-load refresh (permission already granted) runs subscribe() from
+  // the IIFE without awaiting it; let its promise chain settle.
+  async function loadAndSettle() {
+    await import(MODULE_PATH);
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  }
+
+  function postedEndpoint() {
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    return JSON.parse(global.fetch.mock.calls[0][1].body).endpoint;
+  }
+
+  it("re-subscribes with the page's key when the existing subscription used another key", async () => {
+    setConfig();
+    const old = existingSub(OTHER_KEY);
+    const pm = stubWithExisting(old);
+    stubNotification("granted", "granted");
+
+    await loadAndSettle();
+
+    expect(old.unsubscribe).toHaveBeenCalledTimes(1);
+    expect(pm.subscribe).toHaveBeenCalledTimes(1);
+    const opts = pm.subscribe.mock.calls[0][0];
+    expect(Array.from(opts.applicationServerKey)).toEqual(Array.from(keyBytes(FAKE_VAPID_KEY)));
+    expect(postedEndpoint()).toBe("https://push.example/new");
+  });
+
+  it("keeps and re-posts the existing subscription when its key matches", async () => {
+    setConfig();
+    const old = existingSub(FAKE_VAPID_KEY);
+    const pm = stubWithExisting(old);
+    stubNotification("granted", "granted");
+
+    await loadAndSettle();
+
+    expect(old.unsubscribe).not.toHaveBeenCalled();
+    expect(pm.subscribe).not.toHaveBeenCalled();
+    expect(postedEndpoint()).toBe("https://push.example/old");
+  });
+
+  it("keeps the existing subscription when the browser doesn't expose its key", async () => {
+    setConfig();
+    const old = existingSub(undefined);
+    const pm = stubWithExisting(old);
+    stubNotification("granted", "granted");
+
+    await loadAndSettle();
+
+    expect(old.unsubscribe).not.toHaveBeenCalled();
+    expect(pm.subscribe).not.toHaveBeenCalled();
+    expect(postedEndpoint()).toBe("https://push.example/old");
+  });
+});

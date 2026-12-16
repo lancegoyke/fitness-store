@@ -43,13 +43,34 @@
     return output;
   }
 
+  // True when the browser's subscription was made with a different VAPID key
+  // than the page carries, i.e. the server's key was rotated. The push service
+  // rejects every push to such a subscription (a 403 the server doesn't prune),
+  // so it must be replaced rather than re-posted. A browser that doesn't expose
+  // the key is assumed to match (the previous behaviour).
+  function madeWithOtherKey(sub, keyBytes) {
+    const used = sub.options && sub.options.applicationServerKey;
+    if (!used) return false;
+    const have = new Uint8Array(used);
+    if (have.length !== keyBytes.length) return true;
+    for (let i = 0; i < have.length; ++i) {
+      if (have[i] !== keyBytes[i]) return true;
+    }
+    return false;
+  }
+
   async function subscribe() {
     const reg = await navigator.serviceWorker.ready;
+    const keyBytes = urlBase64ToUint8Array(vapidKey);
     let sub = await reg.pushManager.getSubscription();
+    if (sub && madeWithOtherKey(sub, keyBytes)) {
+      await sub.unsubscribe();
+      sub = null;
+    }
     if (!sub) {
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(vapidKey),
+        applicationServerKey: keyBytes,
       });
     }
     await fetch(subscribeUrl, {
