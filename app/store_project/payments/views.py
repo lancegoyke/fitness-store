@@ -9,8 +9,11 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import Permission
 from django.contrib.contenttypes.models import ContentType
+from django.http import Http404
 from django.http.response import HttpResponse
+from django.http.response import HttpResponseBadRequest
 from django.http.response import JsonResponse
+from django.shortcuts import get_object_or_404
 from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils.text import slugify
@@ -68,9 +71,11 @@ def create_checkout_session(request):
     product_type = request.GET.get("productType")
     product_slug = request.GET.get("productSlug")
     if product_type == "program":
-        product = Program.objects.get(slug=product_slug)
+        product = get_object_or_404(Program, slug=product_slug)
     elif product_type == "book":
-        product = Book.objects.get(slug=product_slug)
+        product = get_object_or_404(Book, slug=product_slug)
+    else:
+        return HttpResponseBadRequest("Unknown product type.")
 
     try:
         # Create a new Checkout Session for the order
@@ -249,10 +254,22 @@ def stripe_webhook(request):
 class SuccessView(TemplateView):
     template_name = "payments/success.html"
 
+    def get(self, request, *args, **kwargs):
+        # Without a Checkout Session id there is nothing to show (and Stripe
+        # would reject the empty id): send the visitor home, no Stripe call.
+        if not request.GET.get("session_id", "").strip():
+            return redirect("/")
+        try:
+            return super().get(request, *args, **kwargs)
+        except stripe.InvalidRequestError as e:
+            # Stripe doesn't know this session id (typo, scanner, expired).
+            logger.info("Stripe rejected success session_id: %s", e)
+            raise Http404("Unknown checkout session.") from e
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         stripe.api_key = settings.STRIPE_SECRET_KEY
-        session_id = self.request.GET.get("session_id", "")
+        session_id = self.request.GET["session_id"].strip()
         line_items = stripe.checkout.Session.list_line_items(session_id)  # dict
         context["products"] = []
         amount = 0
