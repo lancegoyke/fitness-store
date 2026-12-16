@@ -17,6 +17,9 @@ STORAGES = {
     },
 }
 
+# Passkeys over plain http://localhost
+MFA_WEBAUTHN_ALLOW_INSECURE_ORIGIN = True
+
 # ALLOWED_HOSTS in .env.dev
 
 INSTALLED_APPS += [  # noqa F405

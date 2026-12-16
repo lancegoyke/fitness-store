@@ -11,6 +11,7 @@ from store_project.notifications.views import ScopedSESEventWebhookView
 from store_project.pages.sitemaps import PageSitemap
 from store_project.products.sitemaps import BookSitemap
 from store_project.products.sitemaps import ProgramSitemap
+from store_project.users.staff_passkey import passkey_required
 from store_project.users.views import account_signup
 
 from config.sitemaps import StaticViewSitemap
@@ -34,6 +35,7 @@ urlpatterns = [
         "admin/",
         include("store_project.admin_honeypot.urls", namespace="admin_honeypot"),
     ),
+    path("staff/passkey-required/", passkey_required, name="passkey_required"),
     path("markdownx/", include("markdownx.urls")),
     path("backside/clearcache/", include("clearcache.urls")),
     # Staff email deliverability dashboard (#507 part 2). Must precede the

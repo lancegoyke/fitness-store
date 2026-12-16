@@ -1,0 +1,26 @@
+{% extends "account/base_auth_card.html" %}
+{% load i18n %}
+
+{% block head_title %}{% trans "Passkey required" %}{% endblock head_title %}
+
+{% block auth_title %}{% trans "A passkey is required" %}{% endblock auth_title %}
+
+{% block auth_description %}
+  <p class="auth-card__description text-center">
+    {% trans "Staff accounts can only use the admin area when signed in with a passkey. A password alone is not enough." %}
+  </p>
+{% endblock auth_description %}
+
+{% block auth_body %}
+  <div class="stack">
+    <p>
+      {% trans "1. Add a passkey to your account (you may be asked to confirm your password)." %}
+    </p>
+    <a class="primaryAction button block" href="{% url 'mfa_add_webauthn' %}">{% trans "Add a passkey" %}</a>
+    <p>
+      {% trans "2. Sign out, then sign in again with “Sign in with a passkey”." %}
+    </p>
+    <a class="button outline block" href="{% url 'account_logout' %}">{% trans "Sign out" %}</a>
+    <p><a href="{% url 'mfa_list_webauthn' %}">{% trans "Manage my passkeys" %}</a></p>
+  </div>
+{% endblock auth_body %}

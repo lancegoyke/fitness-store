@@ -10,7 +10,7 @@ dependencies = [
   "Pillow",
   "boto3",
   "dj-database-url",
-  "django-allauth[socialaccount]",
+  "django-allauth[mfa,socialaccount]",
   "django-cors-headers",
   "django-lifecycle",
   "django-clearcache",

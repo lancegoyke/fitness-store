@@ -95,7 +95,8 @@ class Phase3LoginTemplateTests(TestCase):
 
     def test_social_buttons_are_full_width_outline_buttons(self):
         """Google + Facebook migrate to ``.button.outline.block`` (two of them)."""
-        self.assertContains(self.resp, 'class="button outline block"', count=2)
+        self.assertContains(self.resp, 'class="button outline block" id="google"')
+        self.assertContains(self.resp, 'class="button outline block" id="facebook"')
 
     def test_primary_submit_is_a_full_width_button(self):
         """The email submit is the black full-width primary button."""
@@ -186,7 +187,8 @@ class Phase3SignupTemplateTests(TestCase):
 
     def test_signup_social_buttons_are_full_width_outline_buttons(self):
         """Google + Facebook migrate to ``.button.outline.block`` (two of them)."""
-        self.assertContains(self.resp, 'class="button outline block"', count=2)
+        self.assertContains(self.resp, 'class="button outline block" id="google"')
+        self.assertContains(self.resp, 'class="button outline block" id="facebook"')
 
     def test_signup_primary_submit_is_a_full_width_button(self):
         """The email submit is the black full-width primary button."""

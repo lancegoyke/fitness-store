@@ -59,6 +59,11 @@
     <div></div>
   </div>
 
+  {% if PASSKEY_LOGIN_ENABLED %}
+    <button class="button outline block" type="submit" form="mfa_login" id="passkey_login">
+      {% trans "Sign in with a passkey" %}
+    </button>
+  {% endif %}
   <a class="button outline block" id="google" href="{% provider_login_url "google" next=redirect_field_value %}">
     {% trans "Sign in with Google" %}
   </a>
@@ -69,4 +74,7 @@
 
 {% block javascript %}
   {% providers_media_js %}
+  {% if PASSKEY_LOGIN_ENABLED %}
+    {% include "mfa/webauthn/snippets/login_script.html" with button_id="passkey_login" %}
+  {% endif %}
 {% endblock javascript %}
