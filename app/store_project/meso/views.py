@@ -58,6 +58,7 @@ from store_project.notifications.emails import send_invite_accepted_email
 from store_project.notifications.emails import send_relationship_ended_email
 from store_project.notifications.emails import send_relationship_restored_email
 from store_project.notifications.push import record_push_click
+from store_project.users.staff_passkey import staff_surface_allowed
 
 from . import adherence as meso_adherence
 from . import demo as meso_demo
@@ -1247,7 +1248,7 @@ class UsageDashboardView(UserPassesTestMixin, TemplateView):
     template_name = "meso/usage_dashboard.html"
 
     def test_func(self):
-        return self.request.user.is_superuser
+        return self.request.user.is_superuser and staff_surface_allowed(self.request)
 
     def handle_no_permission(self):
         # Authenticated-but-unauthorized → 403 (not a pointless login bounce);
@@ -1304,7 +1305,7 @@ class TourFunnelView(UserPassesTestMixin, TemplateView):
     template_name = "meso/tour_funnel.html"
 
     def test_func(self):
-        return self.request.user.is_superuser
+        return self.request.user.is_superuser and staff_surface_allowed(self.request)
 
     def handle_no_permission(self):
         if self.request.user.is_authenticated:
@@ -1360,7 +1361,7 @@ class ProductAnalyticsView(UserPassesTestMixin, TemplateView):
     WINDOW_DAYS = (7, 30, 90)
 
     def test_func(self):
-        return self.request.user.is_superuser
+        return self.request.user.is_superuser and staff_surface_allowed(self.request)
 
     def handle_no_permission(self):
         if self.request.user.is_authenticated:

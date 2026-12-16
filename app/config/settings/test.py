@@ -28,6 +28,10 @@ import dj_database_url  # noqa
 import stripe  # noqa
 
 # TESTING
+# Existing suites force_login staff/superusers without a passkey session; the
+# passkey requirement is switched back on (override_settings) in
+# users/tests/test_staff_passkey.py.
+STAFF_REQUIRE_PASSKEY = False
 # ------------------------------------------------------------------------------
 # Run the Meso agent proposal job inline (no background thread) so tests are
 # deterministic — the batch is resolved by the time dispatch returns.
@@ -232,6 +236,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "store_project.users.staff_passkey.StaffPasskeyMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]

@@ -96,11 +96,12 @@ DATA_UPLOAD_MAX_NUMBER_FIELDS = 5000
 
 INSTALLED_APPS = [
     "clearcache",
-    "django.contrib.admin",
+    "store_project.users.staff_passkey.PasskeyAdminConfig",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
     "django.contrib.messages",
+    "django.contrib.humanize",  # allauth.mfa webauthn templates
     "django.contrib.sitemaps",
     "django.contrib.sites",
     "whitenoise.runserver_nostatic",
@@ -109,6 +110,7 @@ INSTALLED_APPS = [
     # 3rd party
     "allauth",
     "allauth.account",
+    "allauth.mfa",
     "allauth.socialaccount",
     "allauth.socialaccount.providers.facebook",
     "allauth.socialaccount.providers.google",
@@ -141,6 +143,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "store_project.users.staff_passkey.StaffPasskeyMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -261,6 +264,11 @@ ACCOUNT_SIGNUP_FORM_CLASS = "store_project.users.forms.SignupForm"
 ACCOUNT_UNIQUE_EMAIL = True
 ACCOUNT_SESSION_REMEMBER = True
 ACCOUNT_EMAIL_CONFIRMATION_EXPIRE_DAYS = 7
+# Passkeys (WebAuthn). Staff/superusers must authenticate with one to reach
+# /backside/ (see store_project/users/staff_passkey.py).
+MFA_SUPPORTED_TYPES = ["webauthn", "recovery_codes"]
+MFA_PASSKEY_LOGIN_ENABLED = True
+STAFF_REQUIRE_PASSKEY = True
 ACCOUNT_RATE_LIMITS = {"login_failed": "9/10m/ip,5/5m/key"}
 SOCIALACCOUNT_QUERY_EMAIL = True
 SOCIALACCOUNT_EMAIL_REQUIRED = True
