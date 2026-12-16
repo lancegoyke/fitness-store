@@ -42,30 +42,10 @@ concurrency:
   group: django-ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Fake values only: no job in this workflow reads a GitHub secret (#777).
-# Tests need no real credentials (config/settings/test.py mocks Stripe and
-# Turnstile and uses local storage and a locmem email backend), and these
-# match test.py's own setdefault() dummies, so CI tests run on the same values
-# as a local `uv run pytest`. They're needed here at all only because
-# `check --deploy` and `makemigrations --check` run under
-# config.settings.local, where base.py's get_env_var() raises if the
-# FB/Google/Stripe ones are unset. Keep them obviously fake: a realistic key
-# format (sk_live_..., AKIA...) trips GitGuardian.
+# No secrets and no credential env vars (#777). Every Django command below runs
+# under config.settings.test, which supplies its own dummy values.
 env:
-  SECRET_KEY: NotSecureForTesting
   PYTHONUNBUFFERED: 1
-  AWS_ACCESS_KEY_ID: test-access-key
-  AWS_SECRET_ACCESS_KEY: test-secret-key
-  FB_APP_ID: test-fb-app-id
-  FB_SECRET_KEY: test-fb-secret
-  GOOGLE_CLIENT_ID: test-google-client-id
-  GOOGLE_CLIENT_SECRET: test-google-secret
-  STRIPE_ENDPOINT_SECRET: test-stripe-endpoint-secret
-  STRIPE_PUBLISHABLE_KEY: test-stripe-publishable-key
-  STRIPE_SECRET_KEY: test-stripe-secret-key
-  TURNSTILE_SITE_KEY: test-turnstile-site-key
-  TURNSTILE_SECRET_KEY: test-turnstile-secret-key
-  TURNSTILE_ENDPOINT: https://test-turnstile-endpoint.com
 
 jobs:
   build:
@@ -96,10 +76,10 @@ jobs:
         run: uv sync --all-extras
 
       - name: run system checks
-        run: cd app && uv run python manage.py check --deploy
+        run: cd app && uv run python manage.py check --deploy --settings=config.settings.test
 
       - name: check for migrations
-        run: cd app && uv run python manage.py makemigrations --check
+        run: cd app && uv run python manage.py makemigrations --check --settings=config.settings.test
 
       - name: Run Tests
         run: |
