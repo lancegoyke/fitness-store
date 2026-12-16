@@ -1,7 +1,8 @@
 # Caddy site for Mastering Fitness. `deploy repo create` copies this into
 # /opt/caddy/sites/fitness-store.caddy and rewrites `yourdomain.com` to the
 # real domain. The shared Caddy terminates TLS (auto Let's Encrypt) and proxies
-# to the web container by its `proxy`-network alias.
+# to the web container by its alias on the `fitness-store-edge` network (Caddy
+# joins that network; this app's web container is not on the shared `proxy` one).
 yourdomain.com {
     encode zstd gzip
 
@@ -17,7 +18,7 @@ yourdomain.com {
     }
 
     reverse_proxy {
-        # Dynamic upstreams: re-resolve the proxy-network alias every few seconds
+        # Dynamic upstreams: re-resolve the edge-network alias every few seconds
         # instead of pinning one IP at config load. During a rolling deploy both
         # the old and new container share the `fitness-store-web` alias, so Caddy
         # load-balances across both; when the old one is removed it drops out of

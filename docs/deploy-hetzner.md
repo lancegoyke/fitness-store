@@ -2,7 +2,10 @@
 
 This app runs on a shared Hetzner box managed by the [`deploy`](https://github.com/lancegoyke/deploy)
 CLI. The box already hosts other apps behind a single shared **Caddy** reverse
-proxy (auto Let's Encrypt TLS) on the external `proxy` Docker network. This app
+proxy (auto Let's Encrypt TLS). The other apps reach Caddy over the shared
+`proxy` Docker network; this app's web container is instead on its own
+`fitness-store-edge` network (Caddy joins both), so it shares no network with
+the other apps (since 2026-12-16, after the intrusion). This app
 ships its **own** Postgres 17 + Redis 7 containers; media stays on **AWS S3** and
 email on **AWS SES** (unchanged from Heroku).
 
@@ -10,7 +13,7 @@ email on **AWS SES** (unchanged from Heroku).
 
 ```
 Internet ──443──▶ shared Caddy (caddy:2.10.2, /opt/caddy)
-                     │ reverse_proxy fitness-store-web:8000  (proxy network)
+                     │ reverse_proxy fitness-store-web:8000  (fitness-store-edge network)
                      ▼
         ┌─────────── /srv/fitness-store (docker compose: fitness-store) ──────────┐
         │  web (gunicorn, WhiteNoise static)  ── postgres:17-alpine (volume)       │
@@ -26,7 +29,7 @@ Repo files that drive this:
 |------|---------|
 | `Dockerfile` | builds the web image (uv → gunicorn, non-root) |
 | `docker-entrypoint.sh` | runs `migrate` + `collectstatic` before gunicorn |
-| `docker-compose.production.yml` | web + postgres + redis; joins `proxy` net as `fitness-store-web` |
+| `docker-compose.production.yml` | web + postgres + redis; web joins the external `fitness-store-edge` net as `fitness-store-web` (create once: `docker network create fitness-store-edge`; Caddy must be on it too) |
 | `caddy/fitness-store.caddy` | Caddy site (placeholder `yourdomain.com` → real domain) |
 | `.deployment.env` | deploy-tool overrides (COMPOSE_FILE, APP_USER, backup config) |
 | `.env.example` | env contract; `deploy repo create` fills SECRET_KEY/DB_*/ALLOWED_HOSTS |
