@@ -50,7 +50,7 @@ oauth_patterns = [
     ),
     path(
         "meso/oauth/token/",
-        gated(dot.TokenView.as_view(), refuse_nul=True),
+        gated(dot.TokenView.as_view(), refuse_nul=True, supported_grants_only=True),
         name="token",
     ),
     path(
