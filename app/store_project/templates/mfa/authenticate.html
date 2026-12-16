@@ -1,0 +1,65 @@
+{% extends "mfa/base_entrance.html" %}
+{% load i18n %}
+{% load allauth %}
+{% comment %}
+  The second sign-in step. allauth's version leads with "enter an authenticator
+  code" and tucks the passkey under "Alternative options"; we only offer
+  passkeys + recovery codes, so the passkey is the primary action and the
+  recovery code sits behind a disclosure (opened when a code was rejected).
+{% endcomment %}
+{% block head_title %}{% trans "Sign In" %}{% endblock head_title %}
+{% block content %}
+  {% element h1 %}{% trans "Confirm it's you" %}{% endelement %}
+  {% url 'mfa_authenticate' as action_url %}
+  {% if "webauthn" in MFA_SUPPORTED_TYPES %}
+    {% element p %}{% trans "Use your passkey to finish signing in." %}{% endelement %}
+    {% element button form="webauthn_form" id="mfa_webauthn_authenticate" type="button" %}{% trans "Use my passkey" %}{% endelement %}
+    {% element form id="webauthn_form" form=webauthn_form method="post" action=action_url no_visible_fields=True %}
+      {% slot body %}
+        {% csrf_token %}
+        {% element fields form=webauthn_form %}
+        {% endelement %}
+      {% endslot %}
+    {% endelement %}
+    {{ js_data|json_script:"js_data" }}
+    {% include "mfa/webauthn/snippets/scripts.html" %}
+    <script data-allauth-onload="allauth.webauthn.forms.authenticateForm" type="application/json">{
+      "ids": {
+        "authenticate": "mfa_webauthn_authenticate",
+        "credential": "{{ webauthn_form.credential.auto_id }}",
+        "data": "js_data"
+      }
+    }
+    </script>
+    <details class="auth-details"{% if form.errors %} open{% endif %}>
+      <summary>{% trans "Lost your passkey? Use a recovery code" %}</summary>
+      {% element form form=form method="post" action=action_url %}
+        {% slot body %}
+          {% csrf_token %}
+          {% element fields form=form %}
+          {% endelement %}
+        {% endslot %}
+        {% slot actions %}
+          {% element button type="submit" tags="outline,mfa,login" %}{% trans "Sign in with code" %}{% endelement %}
+        {% endslot %}
+      {% endelement %}
+    </details>
+  {% else %}
+    {% element p %}{% trans "Enter a recovery code to finish signing in." %}{% endelement %}
+    {% element form form=form method="post" action=action_url %}
+      {% slot body %}
+        {% csrf_token %}
+        {% element fields form=form %}
+        {% endelement %}
+      {% endslot %}
+      {% slot actions %}
+        {% element button type="submit" tags="primary,mfa,login" %}{% trans "Sign In" %}{% endelement %}
+      {% endslot %}
+    {% endelement %}
+  {% endif %}
+  <form id="logout-from-stage" class="text-center" method="post" action="{% url 'account_logout' %}">
+    <input type="hidden" name="next" value="{% url 'account_login' %}">
+    {% csrf_token %}
+    <button class="auth-link-button" type="submit">{% trans "Cancel and sign out" %}</button>
+  </form>
+{% endblock content %}

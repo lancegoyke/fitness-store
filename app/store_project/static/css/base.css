@@ -2355,14 +2355,214 @@ table tr:nth-child(even) {
 }
 
 /*
+    STICKY FOOTER
+
+    Short pages (sign-in, passkeys, 404s…) used to end mid-screen with blank
+    space under the footer. The body is a full-height column and <main> takes
+    the slack, so the footer sits at the bottom of the viewport.
+*/
+body {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+body > main.content {
+  flex: 1 0 auto;
+}
+
+/*
+    AUTH SHELL (sign-in, sign-up, password, email, passkeys, recovery codes…)
+
+    Every auth page (account/base_auth_card.html and allauth's own pages via
+    templates/allauth/layouts/base.html) sets `class="auth-shell"` on <body>.
+    The page behind the card is tinted so the white card reads as a surface,
+    instead of a white box on a white page.
+*/
+.auth-shell .content {
+  background-color: var(--muted);
+  padding-block: clamp(1.5rem, 6vh, 4rem);
+}
+
+.auth-shell .auth-card__panel {
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  box-shadow:
+    0 1px 3px 0 rgb(0 0 0 / 0.06),
+    0 1px 2px -1px rgb(0 0 0 / 0.06);
+  padding: clamp(1.25rem, 4vw, 2rem);
+}
+
+/* Card-sized type: the site h1/h2 are sized for full pages and wrapped
+   "Two-Factor Authentication" onto two lines in a 28rem card. */
+.auth-card__panel h1 {
+  font-size: var(--s2);
+}
+
+.auth-card__panel h2,
+.auth-subheading {
+  font-size: var(--s1);
+}
+
+/* `*` pins every element to 16px, so links inside the small muted subtitle
+   ("Sign up") came out bigger than the sentence around them. */
+.auth-card__description a {
+  font-size: inherit;
+}
+
+/* Label sits just above its input; the form spaces whole fields apart. */
+.auth-card__panel form > .stack,
+.auth-card__panel form > fieldset > .stack {
+  --stack-space: var(--s-2);
+}
+
+.auth-divider {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+/* A row of side-by-side secondary actions (email page, passkey list). */
+.auth-actions,
+.allauth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.auth-actions .button,
+.allauth-actions .button {
+  width: auto;
+}
+
+/* Destructive: outlined red, filled pale red on hover. */
+.button.outline.danger {
+  color: var(--color-private);
+  border-color: currentColor;
+  background-color: transparent;
+}
+
+.button.outline.danger:hover {
+  background-color: var(--error);
+}
+
+/* Plain-text button (e.g. "Cancel and sign out" on the 2FA step). */
+.auth-link-button {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--muted-foreground);
+  font-size: var(--s-1);
+  text-decoration: underline;
+  cursor: pointer;
+  align-self: center;
+}
+
+/* Disclosure for the fallback path (recovery code on the 2FA step). */
+.auth-details > summary {
+  cursor: pointer;
+  color: var(--accent-deep);
+  font-size: var(--s-1);
+  text-align: center;
+}
+
+.auth-details[open] > summary {
+  margin-bottom: var(--s0);
+}
+
+/* Email page: each address is one selectable row with its status tags. */
+.auth-choice-list {
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.auth-choice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  padding: var(--s-1) var(--s0);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-weight: 400;
+  cursor: pointer;
+}
+
+.auth-choice:has(input:checked) {
+  border-color: var(--accent);
+  background-color: var(--accent-soft);
+}
+
+.auth-choice input[type="radio"] {
+  font-size: inherit;
+  accent-color: var(--accent);
+}
+
+.auth-choice__text {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.auth-choice__tags {
+  display: flex;
+  gap: var(--s-3);
+}
+
+.auth-choice .tag {
+  font-size: var(--s-2);
+}
+
+.tag.unverified {
+  color: var(--color-draft);
+  background-color: var(--warning);
+  border-color: currentColor;
+}
+
+/* Social "connect" links look like the login page's outline buttons. */
+.auth-provider-list {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+
+.auth-provider-list a {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 38px;
+  border: 1px solid var(--input);
+  border-radius: var(--radius);
+  color: var(--foreground);
+}
+
+.auth-provider-list a:hover {
+  background-color: var(--muted);
+  text-decoration: none;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/*
     ALLAUTH PAGES (passkeys, recovery codes, reauthentication)
 
     allauth's own pages render through templates/allauth/{layouts,elements}
-    inside the same `.auth-card` as our hand-written auth pages. The passkey
-    list holds a table, so that card widens.
+    (plus a few mfa/* overrides for passkey wording) inside the same
+    `.auth-card` as our hand-written auth pages. The passkey list holds a
+    table, so that card widens.
 */
 .auth-card:has(.table-container) {
-  max-width: 40rem;
+  max-width: 48rem;
 }
 
 /* Page subtitles sit centered under the title, like auth-card headers. */
@@ -2370,15 +2570,109 @@ table tr:nth-child(even) {
   text-align: center;
 }
 
-.allauth-page__subheading {
-  font-size: var(--s1);
-}
-
 .allauth-panel + .allauth-panel {
-  border-top: 1px solid var(--accent-line);
+  border-top: 1px solid var(--border);
   padding-top: var(--s1);
 }
 
-.allauth-panel .cluster .button {
-  width: auto;
+/* Tables: a quiet bordered list (muted header, row rules) instead of the
+   site-wide black-header data table. `*` caps max-width at --measure, which
+   left the table short of the card. */
+.allauth-page .table-container {
+  max-width: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.allauth-page table {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  border-collapse: collapse;
+  padding: 0;
+  box-shadow: none;
+  border-radius: 0;
+  font-size: inherit;
+}
+
+.allauth-page th {
+  background-color: var(--muted);
+  color: var(--muted-foreground);
+  font-size: var(--s-1);
+  font-weight: 600;
+  padding: var(--s-1) var(--s0);
+  border-radius: 0;
+}
+
+.allauth-page td {
+  padding: var(--s0);
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  vertical-align: middle;
+  white-space: normal;
+}
+
+.allauth-page tr:nth-child(even) {
+  background-color: transparent;
+}
+
+.allauth-page td .tag {
+  display: inline-block;
+  margin-left: var(--s-3);
+  font-size: var(--s-2);
+}
+
+.allauth-meta {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: var(--s-1);
+}
+
+.allauth-page td[align="right"] {
+  white-space: nowrap;
+}
+
+.allauth-page td .button {
+  min-height: 32px;
+  padding: 0 12px;
+  font-size: var(--s-1);
+}
+
+.allauth-page td .button + .button {
+  margin-left: var(--s-2);
+}
+
+/* Phones: each passkey becomes a stacked block instead of a scrolling table. */
+@media (max-width: 40rem) {
+  .allauth-page thead {
+    display: none;
+  }
+
+  .allauth-page table,
+  .allauth-page tbody,
+  .allauth-page tr,
+  .allauth-page td {
+    display: block;
+  }
+
+  .allauth-page tr + tr {
+    border-top: 1px solid var(--border);
+  }
+
+  .allauth-page td {
+    border-top: 0;
+    padding: var(--s-3) var(--s0);
+  }
+
+  .allauth-page tr td:first-child {
+    padding-top: var(--s0);
+  }
+
+  .allauth-page tr td:last-child {
+    padding-bottom: var(--s0);
+  }
+
+  .allauth-page td[align="right"] {
+    text-align: left;
+  }
 }

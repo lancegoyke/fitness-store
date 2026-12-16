@@ -5,7 +5,7 @@
   .outline, tool (inline table actions) → not full width, link → plain link.
 {% endcomment %}
 <{% if attrs.href %}a href="{{ attrs.href }}"{% else %}button{% endif %}
-{% if "link" in attrs.tags %}class="secondaryAction"{% else %}class="button{% if "danger" in attrs.tags %} error{% elif "outline" in attrs.tags or "secondary" in attrs.tags %} outline{% endif %}{% if "tool" not in attrs.tags %} block{% endif %}"{% endif %}
+{% if "link" in attrs.tags %}class="secondaryAction"{% else %}class="button{% if "danger" in attrs.tags %} outline danger{% elif "outline" in attrs.tags or "secondary" in attrs.tags %} outline{% endif %}{% if "tool" not in attrs.tags %} block{% endif %}"{% endif %}
 {% if attrs.form %}form="{{ attrs.form }}"{% endif %}
 {% if attrs.id %}id="{{ attrs.id }}"{% endif %}
 {% if attrs.name %}name="{{ attrs.name }}"{% endif %}

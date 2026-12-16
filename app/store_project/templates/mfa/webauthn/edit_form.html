@@ -1,0 +1,19 @@
+{% extends "mfa/webauthn/base.html" %}
+{% load i18n %}
+{% load allauth %}
+{% block content %}
+  {% element h1 %}{% trans "Rename passkey" %}{% endelement %}
+  {% url 'mfa_edit_webauthn' as action_url %}
+  {% element form form=form method="post" action=action_url %}
+    {% slot body %}
+      {% csrf_token %}
+      {% element fields form=form %}
+      {% endelement %}
+    {% endslot %}
+    {% slot actions %}
+      {% element button id="mfa_webauthn_edit" type="submit" %}{% trans "Save" %}{% endelement %}
+      {% url 'mfa_list_webauthn' as list_url %}
+      {% element button href=list_url tags="outline" %}{% trans "Cancel" %}{% endelement %}
+    {% endslot %}
+  {% endelement %}
+{% endblock %}
