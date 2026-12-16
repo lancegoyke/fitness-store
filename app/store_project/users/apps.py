@@ -11,3 +11,7 @@ class UsersConfig(AppConfig):
             import store_project.users.signals  # noqa F401
         except ImportError:
             pass
+
+        from store_project.users import task_guard
+
+        task_guard.install()
