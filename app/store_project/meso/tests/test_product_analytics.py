@@ -1243,7 +1243,7 @@ class TestFeatureAdoption:
         _relationship(athlete=athlete)  # a coach's client
         sub = PushSubscription.objects.create(
             athlete=athlete,
-            endpoint="https://push.example/1",
+            endpoint="https://fcm.googleapis.com/fcm/send/1",
             p256dh="key",
             auth="secret",
         )
@@ -1900,7 +1900,10 @@ class TestExclusionsSurviveDeletedSubjects:
         coach = UserFactory()
         _self_link(coach)
         sub = PushSubscription.objects.create(
-            athlete=coach, endpoint="https://push.example/self", p256dh="k", auth="a"
+            athlete=coach,
+            endpoint="https://fcm.googleapis.com/fcm/send/self",
+            p256dh="k",
+            auth="a",
         )
         PushSubscription.objects.filter(pk=sub.pk).update(
             created_at=now - datetime.timedelta(days=1)
@@ -1928,7 +1931,10 @@ class TestClientAthletesNeedAnAnsweredLink:
             status=status,
         )
         sub = PushSubscription.objects.create(
-            athlete=user, endpoint="https://push.example/u", p256dh="k", auth="a"
+            athlete=user,
+            endpoint="https://fcm.googleapis.com/fcm/send/u",
+            p256dh="k",
+            auth="a",
         )
         PushSubscription.objects.filter(pk=sub.pk).update(
             created_at=now - datetime.timedelta(days=1)
@@ -2127,7 +2133,7 @@ class TestProductAnalyticsQueryCount:
             _agent_batch(plan, coach, now - datetime.timedelta(days=1))
             PushSubscription.objects.create(
                 athlete=athlete,
-                endpoint=f"https://push.example/{next(_seq)}",
+                endpoint=f"https://fcm.googleapis.com/fcm/send/{next(_seq)}",
                 p256dh="k",
                 auth="a",
             )

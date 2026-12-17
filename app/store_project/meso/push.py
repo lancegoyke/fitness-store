@@ -27,6 +27,7 @@ athlete their push.
 
 import json
 import logging
+from urllib.parse import urlparse
 
 from django.conf import settings
 from pywebpush import WebPushException
@@ -47,6 +48,30 @@ DEFAULT_TTL_SECONDS = 60 * 60 * 24
 # a slow or unresponsive push endpoint must not tie up the worker — cap the
 # network wait so best-effort push can never hang a delivery.
 PUSH_TIMEOUT_SECONDS = 10
+
+
+# The only hosts real browsers hand out push endpoints on. The stored endpoint is
+# fetched server-side by pywebpush, so anything else is an SSRF vector (e.g. a
+# ``172.23.0.3.nip.io`` name that resolves to an internal address).
+_PUSH_HOSTS = {
+    "fcm.googleapis.com",  # Chrome, Chromium browsers, Samsung Internet, Opera
+    "updates.push.services.mozilla.com",  # Firefox
+    "web.push.apple.com",  # Safari / iOS
+}
+_PUSH_HOST_SUFFIXES = (".notify.windows.com",)  # Edge on Windows (WNS)
+
+
+def is_allowed_push_endpoint(endpoint):
+    """True only for an https URL on a real browser push service (port 443)."""
+    try:
+        parsed = urlparse(endpoint)
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except (ValueError, AttributeError):
+        return False
+    if parsed.scheme != "https" or port not in (None, 443):
+        return False
+    return host in _PUSH_HOSTS or host.endswith(_PUSH_HOST_SUFFIXES)
 
 
 def push_enabled():
@@ -138,7 +163,8 @@ def _fan_out(subscriptions, payload, *, kind, user):
     The per-device loop behind the delivery notifier: dead endpoints
     (404/410 Gone) are pruned, any other per-device failure is logged and
     skipped, and nothing here ever raises — one bad endpoint never blocks the
-    others or fails the deliver.
+    others or fails the deliver. A subscription whose endpoint isn't on a known
+    push service (``is_allowed_push_endpoint``) is deleted without being fetched.
 
     Bails out before touching the ledger at all when push is disabled: a
     disabled ``send_web_push`` already no-ops below, but the ledger must never
@@ -159,6 +185,10 @@ def _fan_out(subscriptions, payload, *, kind, user):
 
     sent = 0
     for subscription in subscriptions:
+        if not is_allowed_push_endpoint(subscription.endpoint):
+            # Never fetch a row that isn't on a real push service (admin, old data).
+            subscription.delete()
+            continue
         record = notifications_push.log_push_sent(kind=kind, user=user)
         try:
             # Inside the try with the send, not before it: building this
