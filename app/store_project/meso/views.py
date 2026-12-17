@@ -1,10 +1,8 @@
 import datetime
-import ipaddress
 import json
 import logging
 import uuid
 from urllib.parse import urlencode
-from urllib.parse import urlparse
 
 import stripe
 from django.conf import settings
@@ -4040,33 +4038,6 @@ class OfflineView(TemplateView):
 # -- Athlete web push: subscribe / unsubscribe (Phase 4b — S3/S7) ----------
 
 
-def _is_safe_push_endpoint(endpoint):
-    """A plausible browser push endpoint: HTTPS to a public host.
-
-    Hardens the SSRF surface — the stored endpoint is later fetched server-side
-    by ``pywebpush`` during delivery, so reject the obvious internal targets
-    (non-HTTPS, ``localhost``, private/loopback/link-local/reserved IP literals)
-    before persisting. A DNS name is accepted (real push services are named
-    hosts); name→private-IP rebinding is out of scope for this gate.
-    """
-    try:
-        parsed = urlparse(endpoint)
-    except ValueError:
-        return False
-    if parsed.scheme != "https" or not parsed.hostname:
-        return False
-    host = parsed.hostname
-    if host.lower() == "localhost":
-        return False
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return True  # a hostname, not an IP literal — accept
-    # One property covers every non-public range (private, loopback, link-local,
-    # reserved, CGNAT 100.64/10, documentation, …) — stricter than enumerating.
-    return ip.is_global
-
-
 @login_required
 @require_POST
 def push_subscribe(request):
@@ -4075,8 +4046,8 @@ def push_subscribe(request):
     Body is the browser ``PushSubscription`` JSON (``endpoint`` + ``keys.p256dh``
     / ``keys.auth``). The endpoint is unique: re-subscribing (or a different user
     on the same device) reassigns the row to the current athlete. Validated
-    before any write — a malformed body, or an endpoint that isn't HTTPS to a
-    public host (SSRF guard), is a 400.
+    before any write — a malformed body, or an endpoint that isn't on a known
+    browser push service (SSRF guard, see ``push.is_allowed_push_endpoint``), is a 400.
     """
     try:
         payload = json.loads(request.body or "{}")
@@ -4099,8 +4070,10 @@ def push_subscribe(request):
         return HttpResponseBadRequest("keys.auth is required.")
     if len(endpoint) > 512 or len(p256dh) > 255 or len(auth) > 255:
         return HttpResponseBadRequest("Subscription fields are too long.")
-    if not _is_safe_push_endpoint(endpoint):
-        return HttpResponseBadRequest("endpoint must be an https URL to a public host.")
+    if not meso_push.is_allowed_push_endpoint(endpoint):
+        return HttpResponseBadRequest(
+            "endpoint must be an https URL on a known browser push service."
+        )
 
     # push_subscribed analytics (#509): ``meso_push.js`` re-POSTs the same
     # subscription on every page load while permission stays granted, so only

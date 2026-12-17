@@ -41,7 +41,9 @@ PUSH_PATH = "store_project.meso.push.webpush"
 DISABLED = dict(MESO_VAPID_PUBLIC_KEY="", MESO_VAPID_PRIVATE_KEY="")
 
 
-def make_sub(athlete, endpoint="https://push.example.com/abc", p256dh="pk", auth="ak"):
+def make_sub(
+    athlete, endpoint="https://fcm.googleapis.com/fcm/send/abc", p256dh="pk", auth="ak"
+):
     return PushSubscription.objects.create(
         athlete=athlete, endpoint=endpoint, p256dh=p256dh, auth=auth
     )
@@ -78,8 +80,8 @@ def deliver(plan, mesocycle, week_count=1):
 class TestSendWritesOneRowPerSubscription:
     def test_one_row_per_subscription_with_kind_and_user(self):
         plan, week = seed_plan()
-        make_sub(plan.athlete, endpoint="https://push/1")
-        make_sub(plan.athlete, endpoint="https://push/2")
+        make_sub(plan.athlete, endpoint="https://fcm.googleapis.com/fcm/send/1")
+        make_sub(plan.athlete, endpoint="https://fcm.googleapis.com/fcm/send/2")
 
         with mock.patch(PUSH_PATH):
             sent = deliver(plan, week.mesocycle, week_count=2)
@@ -94,8 +96,8 @@ class TestSendWritesOneRowPerSubscription:
 
     def test_each_devices_payload_url_carries_its_own_rows_id(self):
         plan, week = seed_plan()
-        make_sub(plan.athlete, endpoint="https://push/1")
-        make_sub(plan.athlete, endpoint="https://push/2")
+        make_sub(plan.athlete, endpoint="https://fcm.googleapis.com/fcm/send/1")
+        make_sub(plan.athlete, endpoint="https://fcm.googleapis.com/fcm/send/2")
 
         with mock.patch(PUSH_PATH) as webpush:
             deliver(plan, week.mesocycle, week_count=2)
@@ -117,7 +119,9 @@ class TestSendWritesOneRowPerSubscription:
 class TestRejectedEndpointRecordsError:
     def test_410_records_the_error_and_still_prunes(self):
         plan, week = seed_plan()
-        sub = make_sub(plan.athlete, endpoint="https://push/dead")
+        sub = make_sub(
+            plan.athlete, endpoint="https://fcm.googleapis.com/fcm/send/dead"
+        )
 
         with mock.patch(PUSH_PATH, side_effect=gone_exception(410)):
             sent = deliver(plan, week.mesocycle)
@@ -131,7 +135,9 @@ class TestRejectedEndpointRecordsError:
 
     def test_a_non_gone_failure_also_records_the_error(self):
         plan, week = seed_plan()
-        sub = make_sub(plan.athlete, endpoint="https://push/flaky")
+        sub = make_sub(
+            plan.athlete, endpoint="https://fcm.googleapis.com/fcm/send/flaky"
+        )
 
         with mock.patch(PUSH_PATH, side_effect=gone_exception(500)):
             sent = deliver(plan, week.mesocycle)
@@ -150,7 +156,7 @@ class TestLedgerFailureNeverStopsTheSend:
         # works; patching the model's own write proves the send survives a
         # *real* DB failure at the exact call log_push_sent makes.
         plan, week = seed_plan()
-        make_sub(plan.athlete, endpoint="https://push/1")
+        make_sub(plan.athlete, endpoint="https://fcm.googleapis.com/fcm/send/1")
 
         with mock.patch(
             "store_project.notifications.models.PushNotification.objects.create",
@@ -168,7 +174,7 @@ class TestPushDisabledWritesNoRows:
     @override_settings(**DISABLED)
     def test_disabled_writes_no_rows(self):
         plan, week = seed_plan()
-        make_sub(plan.athlete, endpoint="https://push/1")
+        make_sub(plan.athlete, endpoint="https://fcm.googleapis.com/fcm/send/1")
 
         with mock.patch(PUSH_PATH) as webpush:
             sent = deliver(plan, week.mesocycle)

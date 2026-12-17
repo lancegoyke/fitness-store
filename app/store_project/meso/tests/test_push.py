@@ -45,7 +45,9 @@ PUSH_PATH = "store_project.meso.push.webpush"
 DISABLED = dict(MESO_VAPID_PUBLIC_KEY="", MESO_VAPID_PRIVATE_KEY="")
 
 
-def make_sub(athlete, endpoint="https://push.example.com/abc", p256dh="pk", auth="ak"):
+def make_sub(
+    athlete, endpoint="https://fcm.googleapis.com/fcm/send/abc", p256dh="pk", auth="ak"
+):
     return PushSubscription.objects.create(
         athlete=athlete, endpoint=endpoint, p256dh=p256dh, auth=auth
     )
@@ -74,7 +76,9 @@ SUBSCRIBE = reverse("meso:push_subscribe")
 UNSUBSCRIBE = reverse("meso:push_unsubscribe")
 
 
-def sub_body(endpoint="https://push.example.com/abc", p256dh="pk", auth="ak"):
+def sub_body(
+    endpoint="https://fcm.googleapis.com/fcm/send/abc", p256dh="pk", auth="ak"
+):
     return json.dumps({"endpoint": endpoint, "keys": {"p256dh": p256dh, "auth": auth}})
 
 
@@ -114,7 +118,7 @@ class TestSubscribe:
         assert resp.status_code == 201
         sub = PushSubscription.objects.get()
         assert sub.athlete == athlete
-        assert sub.endpoint == "https://push.example.com/abc"
+        assert sub.endpoint == "https://fcm.googleapis.com/fcm/send/abc"
         assert sub.p256dh == "PK"
         assert sub.auth == "AK"
 
@@ -134,7 +138,7 @@ class TestSubscribe:
     def test_endpoint_reassigns_to_current_athlete(self, client):
         # Same browser/endpoint, different user logs in → the row follows them.
         first = UserFactory()
-        make_sub(first, endpoint="https://push.example.com/abc")
+        make_sub(first, endpoint="https://fcm.googleapis.com/fcm/send/abc")
         second = UserFactory()
         client.force_login(second)
         client.post(SUBSCRIBE, data=sub_body(), content_type="application/json")
@@ -169,6 +173,16 @@ class TestSubscribe:
             "https://10.0.0.5/abc",  # private
             "https://169.254.169.254/latest/meta-data/",  # cloud metadata (SSRF)
             "https://100.64.0.1/abc",  # CGNAT — non-private but not globally routable
+            "https://push.example.com/abc",  # public host, but not a push service
+            "https://172.23.0.3.nip.io/abc",  # resolves to an internal IP
+            "https://172.23.0.3.nip.io:6379/abc",
+            "https://fcm.googleapis.com.evil.com/abc",
+            "https://evilfcm.googleapis.com/abc",
+            "https://notify.windows.com.evil.com/abc",
+            "https://notify.windows.com/abc",  # bare apex is not a WNS host
+            "https://fcm.googleapis.com@evil.com/abc",  # userinfo trick
+            "https://fcm.googleapis.com:6379/abc",
+            "https://fcm.googleapis.com:99999/abc",  # invalid port
         ],
     )
     def test_unsafe_endpoint_rejected(self, client, endpoint):
@@ -182,17 +196,38 @@ class TestSubscribe:
         assert PushSubscription.objects.count() == 0
 
 
+class TestAllowedPushEndpoint:
+    @pytest.mark.parametrize(
+        "endpoint",
+        [
+            "https://fcm.googleapis.com/fcm/send/abc",
+            "https://updates.push.services.mozilla.com/wpush/v2/abc",
+            "https://web.push.apple.com/abc",
+            "https://wns2-par02p.notify.windows.com/w/?token=abc",
+            "https://FCM.GoogleAPIs.com/fcm/send/abc",
+            "https://fcm.googleapis.com:443/fcm/send/abc",
+        ],
+    )
+    def test_real_push_services_accepted(self, client, endpoint):
+        assert meso_push.is_allowed_push_endpoint(endpoint)
+        client.force_login(UserFactory())
+        resp = client.post(
+            SUBSCRIBE, data=sub_body(endpoint=endpoint), content_type="application/json"
+        )
+        assert resp.status_code == 201
+
+
 # -- unsubscribe endpoint --------------------------------------------------
 
 
 class TestUnsubscribe:
     def test_removes_own_subscription(self, client):
         athlete = UserFactory()
-        make_sub(athlete, endpoint="https://push.example.com/abc")
+        make_sub(athlete, endpoint="https://fcm.googleapis.com/fcm/send/abc")
         client.force_login(athlete)
         resp = client.post(
             UNSUBSCRIBE,
-            data=json.dumps({"endpoint": "https://push.example.com/abc"}),
+            data=json.dumps({"endpoint": "https://fcm.googleapis.com/fcm/send/abc"}),
             content_type="application/json",
         )
         assert resp.status_code == 200
@@ -200,11 +235,11 @@ class TestUnsubscribe:
 
     def test_cannot_remove_another_athletes_subscription(self, client):
         owner = UserFactory()
-        make_sub(owner, endpoint="https://push.example.com/abc")
+        make_sub(owner, endpoint="https://fcm.googleapis.com/fcm/send/abc")
         client.force_login(UserFactory())  # someone else
         client.post(
             UNSUBSCRIBE,
-            data=json.dumps({"endpoint": "https://push.example.com/abc"}),
+            data=json.dumps({"endpoint": "https://fcm.googleapis.com/fcm/send/abc"}),
             content_type="application/json",
         )
         # The owner's subscription is untouched.
@@ -214,7 +249,7 @@ class TestUnsubscribe:
         client.force_login(UserFactory())
         resp = client.post(
             UNSUBSCRIBE,
-            data=json.dumps({"endpoint": "https://push.example.com/nope"}),
+            data=json.dumps({"endpoint": "https://fcm.googleapis.com/fcm/send/nope"}),
             content_type="application/json",
         )
         assert resp.status_code == 200
@@ -278,7 +313,7 @@ class TestNotifyBlockDelivered:
         plan, week = seed_plan()
         athlete = plan.athlete
         mesocycle = week.mesocycle
-        make_sub(athlete, endpoint="https://push/1")
+        make_sub(athlete, endpoint="https://fcm.googleapis.com/fcm/send/1")
         with mock.patch(PUSH_PATH) as webpush:
             sent = self._call(athlete, plan, mesocycle, 3)
         assert sent == 1
@@ -296,7 +331,7 @@ class TestNotifyBlockDelivered:
 
     def test_singular_week_phrasing(self):
         plan, week = seed_plan()
-        make_sub(plan.athlete, endpoint="https://push/1")
+        make_sub(plan.athlete, endpoint="https://fcm.googleapis.com/fcm/send/1")
         with mock.patch(PUSH_PATH) as webpush:
             self._call(plan.athlete, plan, week.mesocycle, 1)
         payload = json.loads(webpush.call_args.kwargs["data"])
@@ -306,8 +341,8 @@ class TestNotifyBlockDelivered:
     def test_pushes_to_each_device_once(self):
         plan, week = seed_plan()
         athlete = plan.athlete
-        make_sub(athlete, endpoint="https://push/1")
-        make_sub(athlete, endpoint="https://push/2")
+        make_sub(athlete, endpoint="https://fcm.googleapis.com/fcm/send/1")
+        make_sub(athlete, endpoint="https://fcm.googleapis.com/fcm/send/2")
         with mock.patch(PUSH_PATH) as webpush:
             sent = self._call(athlete, plan, week.mesocycle, 2)
         assert sent == 2
@@ -323,7 +358,7 @@ class TestNotifyBlockDelivered:
     @override_settings(**DISABLED)
     def test_disabled_is_noop(self):
         plan, week = seed_plan()
-        make_sub(plan.athlete, endpoint="https://push/1")
+        make_sub(plan.athlete, endpoint="https://fcm.googleapis.com/fcm/send/1")
         with mock.patch(PUSH_PATH) as webpush:
             sent = self._call(plan.athlete, plan, week.mesocycle, 2)
         assert sent == 0
@@ -332,16 +367,27 @@ class TestNotifyBlockDelivered:
     def test_prunes_dead_subscription(self):
         plan, week = seed_plan()
         athlete = plan.athlete
-        make_sub(athlete, endpoint="https://push/dead")
+        make_sub(athlete, endpoint="https://fcm.googleapis.com/fcm/send/dead")
         with mock.patch(PUSH_PATH, side_effect=gone_exception(410)):
             sent = self._call(athlete, plan, week.mesocycle, 2)
         assert sent == 0
         assert PushSubscription.objects.filter(athlete=athlete).count() == 0
 
+    def test_disallowed_endpoint_is_deleted_and_never_fetched(self):
+        plan, week = seed_plan()
+        athlete = plan.athlete
+        make_sub(athlete, endpoint="https://172.23.0.3.nip.io:6379/x")
+        good = make_sub(athlete, endpoint="https://fcm.googleapis.com/fcm/send/ok")
+        with mock.patch(PUSH_PATH) as webpush:
+            sent = self._call(athlete, plan, week.mesocycle, 2)
+        assert sent == 1
+        assert webpush.call_count == 1
+        assert list(PushSubscription.objects.filter(athlete=athlete)) == [good]
+
     def test_other_failure_is_swallowed_and_keeps_subscription(self):
         plan, week = seed_plan()
         athlete = plan.athlete
-        make_sub(athlete, endpoint="https://push/flaky")
+        make_sub(athlete, endpoint="https://fcm.googleapis.com/fcm/send/flaky")
         with mock.patch(PUSH_PATH, side_effect=gone_exception(500)):
             sent = self._call(athlete, plan, week.mesocycle, 2)
         # A transient 500 isn't "gone" — swallow it, keep the subscription.
@@ -350,15 +396,17 @@ class TestNotifyBlockDelivered:
 
     def test_only_the_athletes_subscriptions(self):
         plan, week = seed_plan()
-        make_sub(plan.athlete, endpoint="https://push/athlete")
-        make_sub(plan.coach, endpoint="https://push/coach")  # must be ignored
+        make_sub(plan.athlete, endpoint="https://fcm.googleapis.com/fcm/send/athlete")
+        make_sub(
+            plan.coach, endpoint="https://fcm.googleapis.com/fcm/send/coach"
+        )  # must be ignored
         with mock.patch(PUSH_PATH) as webpush:
             sent = self._call(plan.athlete, plan, week.mesocycle, 2)
         assert sent == 1
         endpoints = {
             c.kwargs["subscription_info"]["endpoint"] for c in webpush.call_args_list
         }
-        assert endpoints == {"https://push/athlete"}
+        assert endpoints == {"https://fcm.googleapis.com/fcm/send/athlete"}
 
 
 # -- the deliver hook ------------------------------------------------------
@@ -373,7 +421,7 @@ class TestDeliverTriggersPush:
         self, client, django_capture_on_commit_callbacks
     ):
         plan, _ = seed_plan()
-        make_sub(plan.athlete, endpoint="https://push/athlete")
+        make_sub(plan.athlete, endpoint="https://fcm.googleapis.com/fcm/send/athlete")
         client.force_login(plan.coach)
         with mock.patch(PUSH_PATH) as webpush:
             with django_capture_on_commit_callbacks(execute=True):
@@ -382,7 +430,7 @@ class TestDeliverTriggersPush:
         assert webpush.call_count == 1
         assert (
             webpush.call_args.kwargs["subscription_info"]["endpoint"]
-            == "https://push/athlete"
+            == "https://fcm.googleapis.com/fcm/send/athlete"
         )
 
     def test_multi_week_block_pushes_once_per_device(
@@ -391,7 +439,7 @@ class TestDeliverTriggersPush:
         plan, week = seed_plan()
         WeekFactory(mesocycle=week.mesocycle, index=2)
         WeekFactory(mesocycle=week.mesocycle, index=3)
-        make_sub(plan.athlete, endpoint="https://push/athlete")
+        make_sub(plan.athlete, endpoint="https://fcm.googleapis.com/fcm/send/athlete")
         client.force_login(plan.coach)
         with mock.patch(PUSH_PATH) as webpush:
             with django_capture_on_commit_callbacks(execute=True):
@@ -404,8 +452,8 @@ class TestDeliverTriggersPush:
 
     def test_coach_is_not_pushed(self, client, django_capture_on_commit_callbacks):
         plan, _ = seed_plan()
-        make_sub(plan.athlete, endpoint="https://push/athlete")
-        make_sub(plan.coach, endpoint="https://push/coach")
+        make_sub(plan.athlete, endpoint="https://fcm.googleapis.com/fcm/send/athlete")
+        make_sub(plan.coach, endpoint="https://fcm.googleapis.com/fcm/send/coach")
         client.force_login(plan.coach)
         with mock.patch(PUSH_PATH) as webpush:
             with django_capture_on_commit_callbacks(execute=True):
@@ -413,13 +461,13 @@ class TestDeliverTriggersPush:
         endpoints = {
             c.kwargs["subscription_info"]["endpoint"] for c in webpush.call_args_list
         }
-        assert endpoints == {"https://push/athlete"}
+        assert endpoints == {"https://fcm.googleapis.com/fcm/send/athlete"}
 
     def test_push_failure_does_not_break_delivery(
         self, client, django_capture_on_commit_callbacks
     ):
         plan, week = seed_plan()
-        make_sub(plan.athlete, endpoint="https://push/athlete")
+        make_sub(plan.athlete, endpoint="https://fcm.googleapis.com/fcm/send/athlete")
         client.force_login(plan.coach)
         with mock.patch(PUSH_PATH, side_effect=RuntimeError("push service down")):
             with django_capture_on_commit_callbacks(execute=True):
@@ -431,7 +479,7 @@ class TestDeliverTriggersPush:
 
     def test_forbidden_deliver_pushes_nothing(self, client):
         plan, _ = seed_plan()
-        make_sub(plan.athlete, endpoint="https://push/athlete")
+        make_sub(plan.athlete, endpoint="https://fcm.googleapis.com/fcm/send/athlete")
         client.force_login(UserFactory())  # a stranger
         with mock.patch(PUSH_PATH) as webpush:
             resp = client.post(deliver_url(plan))
