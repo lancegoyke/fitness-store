@@ -842,11 +842,13 @@ class TestCadenceKeysBackdatedLogsOnTheirDate:
         )
         assert adherence.link_last_trained(s.rel).pk == recent.pk
         assert adherence.link_recency_days(s.rel) == 3
-        # A backdated log newer than the real one wins on its date.
-        newer = make_log(s3, s.athlete, date=days_ago(1))
+        # A backdated log newer than the real one wins on its date. Two days
+        # back, not one: a log dated yesterday is only backdated after 12:00 UTC
+        # (the 12h tolerance), which made this test hour-dependent.
+        newer = make_log(s3, s.athlete, date=days_ago(2))
         assert newer.is_backdated
         assert adherence.link_last_trained(s.rel).pk == newer.pk
-        assert adherence.link_recency_days(s.rel) == 1
+        assert adherence.link_recency_days(s.rel) == 2
         assert old.is_backdated
 
     def test_session_count_windows_a_backdated_log_on_its_date(self):
