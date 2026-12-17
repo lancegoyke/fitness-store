@@ -97,7 +97,6 @@ jobs:
             fi
           fi
           echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
-          echo "sha=$tip" >> "$GITHUB_OUTPUT"
 
       - name: Configure SSH
         if: steps.tip.outputs.deploy == 'true'
@@ -119,22 +118,18 @@ jobs:
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          EXPECTED_SHA: ${{ steps.tip.outputs.sha }}
         run: |
-          # The remote command is single-quoted so $(...) runs on the box.
+          # The CI key is a forced-command key in the box's authorized_keys
+          # (command="PROJECT_DIR=/srv/fitness-store bash .../project-deploy.sh",
+          # no-pty). sshd ignores the command string sent here and always runs
+          # that deploy, so the string below is informational only. ssh exits
+          # with the deploy's status, so a failed deploy fails this step.
           ssh -i ~/.ssh/id_ed25519 \
             -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
             "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            'PROJECT_DIR=/srv/fitness-store bash /opt/deploy/infra/scripts/project-deploy.sh && echo "DEPLOYED_SHA=$(git -C /srv/fitness-store rev-parse HEAD)"' \
-            | tee "$RUNNER_TEMP/deploy.log"
-          deployed="$(sed -n 's/^DEPLOYED_SHA=//p' "$RUNNER_TEMP/deploy.log" | tail -n 1)"
-          if [ "$deployed" != "$EXPECTED_SHA" ]; then
-            echo "::error::the box deployed ${deployed:-nothing}, expected $EXPECTED_SHA (main moved during the deploy?)"
-            exit 1
-          fi
-          echo "Deployed $deployed"
+            "PROJECT_DIR=/srv/fitness-store bash /opt/deploy/infra/scripts/project-deploy.sh"
 
       - name: Remove the SSH key
         if: always()

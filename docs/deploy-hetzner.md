@@ -287,8 +287,9 @@ The web container's healthcheck performs an internal HTTPS-style GET, so a
 on-box deploy. The job runs in the `production` GitHub environment. The box
 pulls `origin/main` itself, so the job first checks that `main` is still the
 commit CI tested: if newer commits touch anything Django CI tests, it skips and
-lets their own CI run deploy; afterwards it fails if the box ended up on a
-different commit. Secrets (repository or `production` environment):
+lets their own CI run deploy. The CI key is a forced-command key on the box, so
+the command string the job sends is ignored and the box always runs
+`project-deploy.sh`. Secrets (repository or `production` environment):
 
 - `DEPLOY_HOST` — box public IP / hostname (not the `hetzner` SSH alias)
 - `DEPLOY_HOST_KEY` — the box's SSH host public key as `ssh-ed25519 AAAA...`
