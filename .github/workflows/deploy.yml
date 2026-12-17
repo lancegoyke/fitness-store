@@ -4,16 +4,24 @@ name: Deploy
 # This SSHes in and runs the same on-box script the `deploy` CLI runs
 # (git pull --ff-only -> docker compose build -> migrate -> up -d).
 #
-# Required repository secrets:
+# Secrets (repository or `production` environment):
 #   DEPLOY_SSH_KEY  - private half of an SSH key authorized for DEPLOY_USER on the box
 #   DEPLOY_HOST     - the box's public IP or resolvable hostname (NOT the local
 #                     `hetzner` SSH alias; GitHub Actions can't see ~/.ssh/config)
+#   DEPLOY_HOST_KEY - the box's SSH host public key, `ssh-ed25519 AAAA...` (key
+#                     type and key, no hostname). Pinned so the runner never
+#                     trusts whatever key answers at deploy time.
 #   DEPLOY_USER     - the box user that runs the deploy. For this Django app the
 #                     deploy builds images with Docker on the box, so the user must
 #                     be in the `docker` group (e.g. `lance`). The scoped `deploy`
 #                     CI user from the deploy tool is static-site-only and cannot
 #                     build images. Use a DEDICATED CI keypair so it can be rotated
 #                     independently of your personal key.
+#
+# A workflow_run job runs this file from the DEFAULT branch with the deploy
+# secrets, whatever triggered the upstream run, so the job `if:` below is the
+# real gate: a green PUSH run of django.yml, on main, from THIS repository
+# (never a fork's PR run that happens to share the "Django CI" name).
 
 on:
   workflow_run:
@@ -22,37 +30,112 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# The token only reads commits (the "tested commit" check below). The box pulls
+# the code itself; nothing here checks out the repo or writes to GitHub.
+permissions:
+  contents: read
+
 concurrency:
   group: deploy-production
   cancel-in-progress: false
 
 jobs:
   deploy:
-    # Deploy on manual dispatch, or only when the CI run actually passed.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      github.event.workflow_run.conclusion == 'success'
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.path == '.github/workflows/django.yml') ||
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    environment: production
     steps:
+      # The box deploys whatever origin/main is when it pulls; it can't be told
+      # a SHA. So make sure that is the commit CI just tested. If main has moved
+      # on, deploy anyway only when every newer change is a file Django CI
+      # ignores (docs, *.md, the front-end test scaffold): those never get a
+      # Django CI run of their own, so skipping would strand the tested commit.
+      # Otherwise skip: the newer commit's own Django CI run deploys it.
+      # KEEP THE PATTERNS BELOW IN SYNC with django.yml's push `paths-ignore`.
+      - name: Check main is still the tested commit
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          if ! [[ "$TESTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::unexpected commit id: $TESTED_SHA"
+            exit 1
+          fi
+          tip="$(gh api "repos/$REPO/commits/main" --jq .sha)"
+          deploy=true
+          if [ "$tip" != "$TESTED_SHA" ]; then
+            gh api "repos/$REPO/compare/$TESTED_SHA...$tip" > "$RUNNER_TEMP/compare.json"
+            if ! python3 - "$RUNNER_TEMP/compare.json" <<'PY'
+          import json, re, sys
+          c = json.load(open(sys.argv[1]))
+          files = [f["filename"] for f in c.get("files", [])]
+          ignored = re.compile(
+              r"^(?:.*\.md|docs/.*|frontend/[^/]*\.test\.js|vitest\.config\.js"
+              r"|\.github/workflows/frontend\.yml)$"
+          )
+          ok = (c.get("status") == "ahead" and len(files) < 300
+                and all(ignored.match(f) for f in files))
+          if not ok:
+              print("main has non-ignored changes past the tested commit:")
+              print("\n".join(f for f in files if not ignored.match(f)) or c.get("status"))
+          sys.exit(0 if ok else 1)
+          PY
+            then
+              deploy=false
+              echo "::notice::main moved from $TESTED_SHA to $tip with changes Django CI tests; skipping. That commit's own CI run deploys it."
+            fi
+          fi
+          echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
+          echo "sha=$tip" >> "$GITHUB_OUTPUT"
+
       - name: Configure SSH
+        if: steps.tip.outputs.deploy == 'true'
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_HOST_KEY: ${{ secrets.DEPLOY_HOST_KEY }}
         run: |
-          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          install -d -m 700 ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          # One key type only: a bare ssh-keyscan opens a connection per key
-          # type (5+ on current runners), and with the deploy ssh that trips
-          # the box's `ufw limit OpenSSH` rule (6 conns / 30s) -> "Connection
-          # refused".
-          ssh-keyscan -t ed25519 -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          # Pinned host key (no ssh-keyscan): a key that doesn't match fails
+          # the connection instead of being trusted. Port 22.
+          printf '%s %s\n' "$DEPLOY_HOST" "$DEPLOY_HOST_KEY" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
 
       - name: Deploy on the box
+        if: steps.tip.outputs.deploy == 'true'
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          EXPECTED_SHA: ${{ steps.tip.outputs.sha }}
         run: |
-          ssh -i ~/.ssh/id_ed25519 "${DEPLOY_USER}@${DEPLOY_HOST}" \
-            "PROJECT_DIR=/srv/fitness-store bash /opt/deploy/infra/scripts/project-deploy.sh"
+          # The remote command is single-quoted so $(...) runs on the box.
+          ssh -i ~/.ssh/id_ed25519 \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            "${DEPLOY_USER}@${DEPLOY_HOST}" \
+            'PROJECT_DIR=/srv/fitness-store bash /opt/deploy/infra/scripts/project-deploy.sh && echo "DEPLOYED_SHA=$(git -C /srv/fitness-store rev-parse HEAD)"' \
+            | tee "$RUNNER_TEMP/deploy.log"
+          deployed="$(sed -n 's/^DEPLOYED_SHA=//p' "$RUNNER_TEMP/deploy.log" | tail -n 1)"
+          if [ "$deployed" != "$EXPECTED_SHA" ]; then
+            echo "::error::the box deployed ${deployed:-nothing}, expected $EXPECTED_SHA (main moved during the deploy?)"
+            exit 1
+          fi
+          echo "Deployed $deployed"
+
+      - name: Remove the SSH key
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519

@@ -22,6 +22,8 @@ on:
       # the Dockerfile's island build stage — a designer change with no Python
       # diff still needs a deploy to rebuild the bundle into the image). See
       # .github/workflows/frontend.yml.
+      # deploy.yml's "Check main is still the tested commit" step mirrors
+      # this list: keep the two in sync.
       - "frontend/*.test.js"
       - "frontend/README.md"
       - "vitest.config.js"
@@ -42,6 +44,10 @@ concurrency:
   group: django-ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Read-only token: no job here writes to the repo or the API.
+permissions:
+  contents: read
+
 # No secrets and no credential env vars (#777). Every Django command below runs
 # under config.settings.test, which supplies its own dummy values.
 env:
@@ -53,21 +59,23 @@ jobs:
     timeout-minutes: 15
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: setup_python
         with:
           python-version-file: "pyproject.toml"
 
       - name: Install UV
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           version: "0.7.20"
 
       - name: Cache UV dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: venv-${{ runner.os }}-${{ steps.setup_python.outputs.python-version}}-${{ hashFiles('uv.lock') }}
           path: .venv
@@ -126,21 +134,23 @@ jobs:
       TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: setup_python
         with:
           python-version-file: "pyproject.toml"
 
       - name: Install UV
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           version: "0.7.20"
 
       - name: Cache UV dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: venv-${{ runner.os }}-${{ steps.setup_python.outputs.python-version}}-${{ hashFiles('uv.lock') }}
           path: .venv

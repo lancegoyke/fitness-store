@@ -282,10 +282,18 @@ The web container's healthcheck performs an internal HTTPS-style GET, so a
 
 ## GitHub Actions auto-deploy
 
-`.github/workflows/deploy.yml` triggers after the **Django CI** workflow succeeds
-on `main` and SSHes in to run the on-box deploy. Add repo secrets:
+`.github/workflows/deploy.yml` triggers after a **Django CI** run on a push to
+`main` (in this repository, not a fork) succeeds, and SSHes in to run the
+on-box deploy. The job runs in the `production` GitHub environment. The box
+pulls `origin/main` itself, so the job first checks that `main` is still the
+commit CI tested: if newer commits touch anything Django CI tests, it skips and
+lets their own CI run deploy; afterwards it fails if the box ended up on a
+different commit. Secrets (repository or `production` environment):
 
 - `DEPLOY_HOST` — box public IP / hostname (not the `hetzner` SSH alias)
+- `DEPLOY_HOST_KEY` — the box's SSH host public key as `ssh-ed25519 AAAA...`
+  (no hostname). The job pins it in `known_hosts`; there is no `ssh-keyscan`.
+  Update it if the box's host key ever changes, or deploys will fail to connect.
 - `DEPLOY_USER` — a **docker-capable** box user (e.g. `lance`); the deploy builds
   images on the box, which the scoped static-only `deploy` CI user cannot do
 - `DEPLOY_SSH_KEY` — private half of a **dedicated** CI keypair whose public half
