@@ -6,8 +6,11 @@ name: Deploy
 #
 # Secrets (repository or `production` environment):
 #   DEPLOY_SSH_KEY  - private half of an SSH key authorized for DEPLOY_USER on the box
-#   DEPLOY_HOST     - the box's public IP or resolvable hostname (NOT the local
-#                     `hetzner` SSH alias; GitHub Actions can't see ~/.ssh/config)
+#   DEPLOY_HOST     - the box's tailnet (100.x) address, reached after the job
+#                     joins the tailnet (NOT the local `hetzner` SSH alias;
+#                     GitHub Actions can't see ~/.ssh/config)
+#   TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET - Tailscale OAuth client that may only
+#                     create ephemeral `tag:ci` nodes
 #   DEPLOY_HOST_KEY - the box's SSH host public key, `ssh-ed25519 AAAA...` (key
 #                     type and key, no hostname). Pinned so the runner never
 #                     trusts whatever key answers at deploy time.
@@ -97,6 +100,16 @@ jobs:
             fi
           fi
           echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
+
+      - name: Join tailnet
+        # Joins as an ephemeral `tag:ci` node, which the tailnet policy
+        # allows to reach the production server on tcp/22 and nothing else.
+        # The node is removed when the job ends.
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
 
       - name: Configure SSH
         if: steps.tip.outputs.deploy == 'true'
