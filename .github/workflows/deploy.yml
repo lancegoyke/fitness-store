@@ -25,6 +25,11 @@ name: Deploy
 # secrets, whatever triggered the upstream run, so the job `if:` below is the
 # real gate: a green PUSH run of django.yml, on main, from THIS repository
 # (never a fork's PR run that happens to share the "Django CI" name).
+#
+# "Frontend CI" (frontend.yml) is a separate workflow that only runs when
+# front-end paths change, so it can't be a second trigger. The job's first step
+# looks up its run for the tested commit instead: no run means nothing to wait
+# for, a pending run is waited on, and any result but success stops the deploy.
 
 on:
   workflow_run:
@@ -33,9 +38,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# The token only reads commits (the "tested commit" check below). The box pulls
-# the code itself; nothing here checks out the repo or writes to GitHub.
+# The token only reads commits (the "tested commit" check below) and workflow
+# runs (the Frontend CI check). The box pulls the code itself; nothing here
+# checks out the repo or writes to GitHub.
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -54,9 +61,75 @@ jobs:
       (github.event_name == 'workflow_dispatch' &&
        github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Up to 12 minutes waiting for Frontend CI, then at least 15 to deploy.
+    timeout-minutes: 30
     environment: production
     steps:
+      # Runs before the tip check so that check stays right next to the deploy:
+      # main can move while this waits.
+      #
+      # Only main's own push runs count; a PR run of the same commit tested a
+      # merge result, not this commit. The API reports each run's latest
+      # attempt, so a re-run replaces the result it repeats. Cancelled and
+      # skipped runs never tested the commit, so they block like a failure.
+      #
+      # "No run" is only believed after 30 seconds of looking. Django CI takes
+      # minutes, so after a workflow_run the Frontend CI run is long since
+      # created; the grace is for a manual dispatch right after a push. It
+      # applies to every commit rather than only those touching front-end paths:
+      # GitHub matches paths against the whole push, which one commit's file
+      # list can't reproduce, and it avoids another copy of frontend.yml's list.
+      - name: Wait for Frontend CI on the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          GRACE_SECONDS: "30"
+          # Frontend CI's own job limit is 10 minutes; the rest is queueing.
+          WAIT_SECONDS: "720"
+          POLL_SECONDS: "15"
+        run: |
+          if ! [[ "$TESTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::unexpected commit id: $TESTED_SHA"
+            exit 1
+          fi
+          query="repos/$REPO/actions/workflows/frontend.yml/runs?head_sha=$TESTED_SHA&event=push&branch=main&per_page=100"
+          errors=0
+          while true; do
+            if run="$(gh api "$query" --jq '.workflow_runs | sort_by(.run_number) | last // empty
+                | [.status, .conclusion // "none", .run_attempt, .html_url] | @tsv')"; then
+              errors=0
+              if [ -z "$run" ]; then
+                if (( SECONDS >= GRACE_SECONDS )); then
+                  echo "::notice::No Frontend CI run for $TESTED_SHA (it only runs when front-end paths change); carrying on."
+                  exit 0
+                fi
+                echo "No Frontend CI run for $TESTED_SHA yet."
+              else
+                IFS=$'\t' read -r status conclusion attempt url <<< "$run"
+                echo "Frontend CI attempt $attempt: $status, conclusion $conclusion ($url)"
+                if [ "$status" = completed ]; then
+                  if [ "$conclusion" = success ]; then
+                    exit 0
+                  fi
+                  echo "::error::Not deploying: Frontend CI for $TESTED_SHA concluded '$conclusion' ($url). Fix it with a new commit, or re-run Frontend CI and then this deploy."
+                  exit 1
+                fi
+              fi
+            else
+              errors=$((errors + 1))
+              if (( errors >= 5 )); then
+                echo "::error::Not deploying: could not look up Frontend CI for $TESTED_SHA."
+                exit 1
+              fi
+            fi
+            if (( SECONDS >= WAIT_SECONDS )); then
+              echo "::error::Not deploying: Frontend CI for $TESTED_SHA did not finish within $WAIT_SECONDS seconds. Re-run this deploy once it has."
+              exit 1
+            fi
+            sleep "$POLL_SECONDS"
+          done
+
       # The box deploys whatever origin/main is when it pulls; it can't be told
       # a SHA. So make sure that is the commit CI just tested. If main has moved
       # on, deploy anyway only when every newer change is a file Django CI
