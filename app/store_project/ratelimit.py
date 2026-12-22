@@ -8,9 +8,12 @@ and these ones count the same address. No other address header is ever read:
 """
 
 import ipaddress
+import logging
 
 from django.conf import settings
 from django.core.cache import cache
+
+logger = logging.getLogger("meso.connector")
 
 
 def _parse(value):
@@ -37,35 +40,52 @@ def client_ip(request) -> str | None:
     return str(address) if address else None
 
 
-def over_limit(key: str, limit: int, window: int, *, count: bool = True) -> bool:
-    """Count an attempt against ``key``; True once past ``limit`` per ``window`` s.
+def _hit(key: str, window: int) -> int | None:
+    """Count an attempt against ``key``; the total so far, or None if unknown.
 
     ``cache.add`` seeds the counter with its TTL and ``incr`` keeps that TTL, so
-    this is a fixed window from the first attempt. Refused attempts count too.
-    ``count=False`` only asks whether the budget is already spent.
+    this is a fixed window of ``window`` seconds from the first attempt.
     """
-    if not count:
-        return cache.get(key, 0) >= limit
     for _ in range(2):
         # add(), never set(): set() could overwrite a concurrent request's count.
         cache.add(key, 0, timeout=window)
         try:
-            return cache.incr(key) > limit
+            return cache.incr(key)
         except ValueError:  # expired between add() and incr(); seed it once more
             continue
-    return True
+    return None
 
 
-def address_over_limit(
-    request, scope: str, limit: int, window: int, *, count: bool = True
-) -> bool:
-    """:func:`over_limit` for the visitor's address.
-
-    IPv6 counts per /64, as allauth does: one visitor usually holds a whole /64.
-    """
+def _address_key(request, scope: str) -> str | None:
+    """IPv6 counts per /64, as allauth does: a visitor usually holds a whole one."""
     address = _address(request)
     if address is None:
-        return False
+        return None
     if address.version == 6:
         address = ipaddress.ip_network((address, 64), strict=False).network_address
-    return over_limit(f"{scope}:{address}", limit, window, count=count)
+    return f"{scope}:{address}"
+
+
+def over_limit(key: str, limit: int, window: int) -> bool:
+    """Count an attempt; True once past ``limit``. Refused attempts count too."""
+    count = _hit(key, window)
+    return count is None or count > limit
+
+
+def address_over_limit(request, scope: str, limit: int, window: int) -> bool:
+    """:func:`over_limit` for the visitor's address."""
+    key = _address_key(request, scope)
+    return key is not None and over_limit(key, limit, window)
+
+
+def warn_past_limit(request, scope: str, limit: int, window: int) -> None:
+    """Count an event for the visitor's address; log once a window when past ``limit``.
+
+    Only for watching: it never refuses anything, and never raises.
+    """
+    try:
+        key = _address_key(request, scope)
+        if key and _hit(key, window) == limit + 1:
+            logger.warning("%s: more than %d in %d s", key, limit, window)
+    except Exception:  # noqa: BLE001 - a broken cache must not fail the request
+        logger.exception("Could not count %s", scope)

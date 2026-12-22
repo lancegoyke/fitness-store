@@ -446,11 +446,10 @@ MESO_MCP_PUBLIC_URL = (
 ).rstrip("/")
 # Anonymous Dynamic Client Registration budget, per client IP per rolling hour.
 MESO_MCP_DCR_PER_IP_PER_HOUR = int(os.environ.get("MESO_MCP_DCR_PER_IP_PER_HOUR", "30"))
-# Token and revoke requests, and rejected bearer tokens at /meso/mcp, per client
-# address per minute (each counted separately). Claude's servers share addresses
-# between coaches, so this is far above real use.
-MESO_MCP_AUTH_PER_IP_PER_MINUTE = int(
-    os.environ.get("MESO_MCP_AUTH_PER_IP_PER_MINUTE", "60")
+# Refused token requests, revoke requests and bearer tokens per client address per
+# minute (each counted separately) before a warning is logged. Never blocks.
+MESO_MCP_REFUSALS_LOGGED_PER_MINUTE = int(
+    os.environ.get("MESO_MCP_REFUSALS_LOGGED_PER_MINUTE", "60")
 )
 # MCP tools/call budget per user per minute (fixed window, cache-counted).
 MESO_MCP_CALLS_PER_MINUTE = int(os.environ.get("MESO_MCP_CALLS_PER_MINUTE", "60"))

@@ -54,13 +54,13 @@ oauth_patterns = [
             dot.TokenView.as_view(),
             refuse_nul=True,
             supported_grants_only=True,
-            limit="token",
+            watch="token",
         ),
         name="token",
     ),
     path(
         "meso/oauth/revoke_token/",
-        gated(dot.RevokeTokenView.as_view(), refuse_nul=True, limit="revoke"),
+        gated(dot.RevokeTokenView.as_view(), refuse_nul=True, watch="revoke"),
         name="revoke-token",
     ),
     path(

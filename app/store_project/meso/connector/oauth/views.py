@@ -38,7 +38,7 @@ from oauth2_provider.views import OAuthServerMetadataView
 from oauthlib.oauth2.rfc6749.errors import InvalidRequestError
 
 from store_project.meso.models import ConnectorAuthorisation
-from store_project.ratelimit import address_over_limit
+from store_project.ratelimit import warn_past_limit
 
 from .access import SCOPE
 from .access import canonical_resource
@@ -94,22 +94,24 @@ def _unsupported_grant(request):
     return grant is not None and grant not in SUPPORTED_GRANTS
 
 
-def too_many_requests():
-    """The 429 for a client address that is over its per-minute budget."""
-    response = JsonResponse(
-        {
-            "error": "temporarily_unavailable",
-            "error_description": "Too many requests from this address; try again later.",
-        },
-        status=429,
+def note_refusal(request, what):
+    """Count a refused credential for the caller's address; log a flood of them.
+
+    Deliberately never answers 429. Claude's servers share addresses between
+    coaches, so a block would let one user shut out others. Even replacing only
+    refusals would: an expired access token must get its 401, because that is
+    what makes Claude refresh. Codes and tokens are too long to guess.
+    """
+    warn_past_limit(
+        request,
+        f"meso:mcp:refused:{what}",
+        settings.MESO_MCP_REFUSALS_LOGGED_PER_MINUTE,
+        60,
     )
-    response["Retry-After"] = "60"
-    response["Cache-Control"] = "no-store"
-    return response
 
 
 def gated(
-    view, *, csrf=False, refuse_nul=False, supported_grants_only=False, limit=None
+    view, *, csrf=False, refuse_nul=False, supported_grants_only=False, watch=None
 ):
     """Wrap a view function so it answers 404 while the connector is off.
 
@@ -126,22 +128,11 @@ def gated(
     ``supported_grants_only=True`` (the token endpoint) answers 400
     ``unsupported_grant_type`` for any other grant; see ``_unsupported_grant``.
 
-    ``limit="name"`` counts every request against the caller's address and
-    answers 429 past ``MESO_MCP_AUTH_PER_IP_PER_MINUTE``, before reading the body.
+    ``watch="name"`` counts refused (4xx) requests; see ``note_refusal``.
     """
     inner = csrf_protect(view) if csrf else view
 
-    @functools.wraps(view)
-    def wrapper(request, *args, **kwargs):
-        if not connector_enabled():
-            raise Http404("Not found")
-        if limit and address_over_limit(
-            request,
-            f"meso:mcp:{limit}",
-            settings.MESO_MCP_AUTH_PER_IP_PER_MINUTE,
-            60,
-        ):
-            return too_many_requests()
+    def answer(request, *args, **kwargs):
         if refuse_nul and _carries_nul(request):
             return JsonResponse(
                 {
@@ -159,6 +150,15 @@ def gated(
                 status=400,
             )
         return inner(request, *args, **kwargs)
+
+    @functools.wraps(view)
+    def wrapper(request, *args, **kwargs):
+        if not connector_enabled():
+            raise Http404("Not found")
+        response = answer(request, *args, **kwargs)
+        if watch and 400 <= response.status_code < 500:
+            note_refusal(request, watch)
+        return response
 
     wrapper.csrf_exempt = True
     # A disabled route must 404, not be 301-redirected to its slash twin first

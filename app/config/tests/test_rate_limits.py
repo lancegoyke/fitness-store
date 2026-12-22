@@ -1,5 +1,6 @@
 """Per-visitor limits as production applies them: behind Caddy, via X-Real-IP."""
 
+from datetime import timedelta
 from unittest import mock
 
 import pytest
@@ -8,8 +9,11 @@ from django.core.cache import cache
 from django.test import Client
 from django.test import RequestFactory
 from django.urls import reverse
+from django.utils import timezone
+from oauth2_provider.models import get_access_token_model
 from store_project.admin_honeypot.models import LoginAttempt
 from store_project.meso.models import CoachInvite
+from store_project.meso.tests.test_connector_oauth import mint
 from store_project.ratelimit import address_over_limit
 from store_project.ratelimit import client_ip
 from store_project.users.factories import UserFactory
@@ -144,65 +148,97 @@ def test_the_honeypot_records_the_visitor():
     assert LoginAttempt.objects.get().ip_address == VISITOR
 
 
-# --- connector: token, revoke, bearer tokens ---------------------------------------
+# --- connector: refusals are counted and logged, never blocked ------------------------
 
 
 @pytest.fixture
-def connector(settings):
+def warnings(settings):
     settings.MESO_MCP_ENABLED = True
-    settings.MESO_MCP_AUTH_PER_IP_PER_MINUTE = 2
-    return settings
+    settings.MESO_MCP_ALLOWED_EMAILS = ["*"]
+    settings.MESO_MCP_REFUSALS_LOGGED_PER_MINUTE = 2
+    with mock.patch("store_project.ratelimit.logger.warning") as warning:
+        yield warning
 
 
-@pytest.mark.parametrize("name", ["token", "revoke-token"])
-def test_token_and_revoke_count_each_visitor(connector, name):
-    url = reverse(f"oauth2_provider:{name}")
+def from_address(visitor):
+    return Client(**headers(visitor))
+
+
+def refuse(what, visitor, times):
+    """Send ``times`` requests with a bad credential; return the statuses."""
+    client = from_address(visitor)
+    if what == "bearer":
+        bad = {"HTTP_AUTHORIZATION": "Bearer nope"}
+        return [client.post("/meso/mcp", **bad).status_code for _ in range(times)]
+    url = reverse(
+        "oauth2_provider:" + {"token": "token", "revoke": "revoke-token"}[what]
+    )
     data = {"grant_type": "refresh_token", "refresh_token": "x", "token": "x"}
-    got = [post(url, data, VISITOR, spoof=f"198.51.100.{n}") for n in range(3)]
-    assert [r.status_code == 429 for r in got] == [False, False, True]
-    assert got[2]["Retry-After"] == "60"
-    assert post(url, data, OTHER).status_code != 429
+    return [client.post(url, data).status_code for _ in range(times)]
 
 
-def test_token_and_revoke_stay_hidden_when_the_connector_is_off(connector):
-    connector.MESO_MCP_ENABLED = False
-    url = reverse("oauth2_provider:token")
-    assert [post(url, {}, VISITOR).status_code for _ in range(4)] == [404] * 4
+def ping(client, access_token):
+    return client.post(
+        "/meso/mcp",
+        '{"jsonrpc": "2.0", "id": 1, "method": "ping"}',
+        content_type="application/json",
+        HTTP_AUTHORIZATION=f"Bearer {access_token}",
+    )
 
 
-def test_rejected_bearer_tokens_count_each_visitor(connector):
-    def call(visitor, **extra):
-        return Client().post(
-            "/meso/mcp",
-            "{}",
-            content_type="application/json",
-            **headers(visitor),
-            **extra,
-        )
-
-    bad = {"HTTP_AUTHORIZATION": "Bearer nope"}
-    assert [call(VISITOR, **bad).status_code for _ in range(3)] == [401, 401, 429]
-    assert call(OTHER, **bad).status_code == 401
-    # No token is how Claude discovers the sign-in flow; never counted or refused.
-    assert [call(VISITOR).status_code for _ in range(4)] == [401] * 4
+@pytest.mark.parametrize("what", ["token", "revoke", "bearer"])
+def test_a_flood_of_refusals_is_logged_once_per_address(warnings, what):
+    assert 429 not in refuse(what, VISITOR, 5)
+    assert warnings.call_count == 1
+    assert warnings.call_args.args[1] == f"meso:mcp:refused:{what}:{VISITOR}"
+    refuse(what, OTHER, 2)
+    assert warnings.call_count == 1
 
 
-def test_accepted_bearer_tokens_are_not_counted(connector):
-    target = "store_project.meso.connector.server.authenticate_request"
-    with mock.patch(target, return_value=UserFactory()):
-        codes = [
-            Client()
-            .post(
-                "/meso/mcp",
-                '{"jsonrpc": "2.0", "id": 1, "method": "ping"}',
-                content_type="application/json",
-                HTTP_AUTHORIZATION="Bearer good",
-                **headers(VISITOR),
-            )
-            .status_code
-            for _ in range(5)
-        ]
-    assert codes == [200] * 5
+def test_a_flood_never_affects_a_real_coach_at_the_same_address(warnings):
+    app, tokens = mint(UserFactory())
+    for what in ("token", "revoke", "bearer"):
+        refuse(what, VISITOR, 5)
+    assert warnings.call_count == 3
+
+    client = from_address(VISITOR)
+    assert ping(client, tokens["access_token"]).status_code == 200
+    refreshed = client.post(
+        reverse("oauth2_provider:token"),
+        {
+            "grant_type": "refresh_token",
+            "refresh_token": tokens["refresh_token"],
+            "client_id": app["client_id"],
+        },
+    )
+    assert refreshed.status_code == 200
+    fresh = refreshed.json()["access_token"]
+    assert ping(client, fresh).status_code == 200
+
+    # An expired token still gets the challenge that makes Claude refresh.
+    get_access_token_model().objects.update(
+        expires=timezone.now() - timedelta(minutes=1)
+    )
+    expired = ping(client, fresh)
+    assert expired.status_code == 401
+    assert 'error="invalid_token"' in expired["WWW-Authenticate"]
+
+    revoked = client.post(
+        reverse("oauth2_provider:revoke-token"),
+        {"token": fresh, "client_id": app["client_id"]},
+    )
+    assert revoked.status_code == 200
+
+
+def test_requests_without_a_token_are_not_counted(warnings):
+    client = from_address(VISITOR)
+    assert [client.post("/meso/mcp").status_code for _ in range(5)] == [401] * 5
+    warnings.assert_not_called()
+
+
+def test_a_broken_cache_does_not_fail_the_request(warnings):
+    with mock.patch.object(cache, "add", side_effect=OSError("down")):
+        assert refuse("bearer", VISITOR, 1) == [401]
 
 
 # --- mail to other people ----------------------------------------------------------
