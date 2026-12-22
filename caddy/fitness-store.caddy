@@ -3,12 +3,32 @@
 # real domain. The shared Caddy terminates TLS (auto Let's Encrypt) and proxies
 # to the web container by its alias on the `fitness-store-edge` network (Caddy
 # joins that network; this app's web container is not on the shared `proxy` one).
+
+# Hides secrets that travel in a URL, in one field of the access log ({args[0]}):
+#   - the rest of the path after a password-reset, email-confirmation, Meso
+#     claim, invite, relationship, coach-request or unsubscribe link's prefix,
+#     and of a Stripe checkout or billing-portal page we redirect to;
+#   - the values of the code and state (OAuth), session_id (Stripe) and
+#     session_key (honeypot admin) parameters.
+# Also when that URL is itself encoded, once or more, inside a next parameter.
+(fitness_store_hide_url_secrets) {
+    {args[0]} regexp "(?i)((?:/|%(?:25)*2F)(?:accounts(?:/|%(?:25)*2F)(?:password(?:/|%(?:25)*2F)reset(?:/|%(?:25)*2F)key|confirm-email)|meso(?:/|%(?:25)*2F)(?:claim|invite|relationship|request|unsubscribe)|c/pay|p/session)(?:/|%(?:25)*2F))[^?&]+|((?:[?&]|%(?:25)*(?:3F|26))(?:code|state|session_id|session_key)(?:=|%(?:25)*3D))[^&]*" "${1}${2}REDACTED"
+}
+
 yourdomain.com {
     encode zstd gzip
 
+    # Caddy itself hides Cookie, Set-Cookie and Authorization headers. A new
+    # route with a secret in its URL must be added to the snippet above. Caddy's
+    # error log (docker logs, on a 502) isn't covered: it has the full URL.
     log {
         output file /var/log/caddy/fitness-store.access.log
-        format json
+        format filter {
+            wrap json
+            import fitness_store_hide_url_secrets request>uri
+            import fitness_store_hide_url_secrets request>headers>Referer
+            import fitness_store_hide_url_secrets resp_headers>Location
+        }
     }
 
     header {
