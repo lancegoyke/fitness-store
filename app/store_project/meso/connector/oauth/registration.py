@@ -74,9 +74,17 @@ def redirect_uris_error(uris) -> str | None:
 
 
 def registration_rate_limited(request) -> bool:
-    """Count this attempt against the caller's hourly DCR budget."""
+    """Count this attempt against the caller's hourly DCR budget.
+
+    Fails closed: registration is anonymous and writes a row, and nothing else
+    bounds it.
+    """
     return address_over_limit(
-        request, "meso:mcp:dcr", settings.MESO_MCP_DCR_PER_IP_PER_HOUR, 3600
+        request,
+        "meso:mcp:dcr",
+        settings.MESO_MCP_DCR_PER_IP_PER_HOUR,
+        3600,
+        fail_closed=True,
     )
 
 

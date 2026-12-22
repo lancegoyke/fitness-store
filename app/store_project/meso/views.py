@@ -1591,18 +1591,31 @@ def plan_create(request, pk):
 
 
 def _sandbox_rate_limited(request):
-    """Whether this address has minted too many sandboxes this hour."""
+    """Whether this address has minted too many sandboxes this hour.
+
+    Fails closed: each entry creates an account and its rows, and the sandbox
+    needs a session, which lives in the same cache.
+    """
     return address_over_limit(
-        request, "meso:sandbox:rate", settings.MESO_SANDBOX_PER_IP_PER_HOUR, 3600
+        request,
+        "meso:sandbox:rate",
+        settings.MESO_SANDBOX_PER_IP_PER_HOUR,
+        3600,
+        fail_closed=True,
     )
 
 
 def _invite_email_limited(request):
-    """Count an email this user is about to send a stranger; flash when over."""
+    """Count an email this user is about to send a stranger; flash when over.
+
+    Fails open: the sender is signed in, and a cache fault shouldn't stop a coach
+    inviting athletes.
+    """
     limited = over_limit(
         f"meso:invite:rate:{request.user.pk}",
         settings.MESO_INVITE_EMAILS_PER_USER_PER_HOUR,
         3600,
+        fail_closed=False,
     )
     if limited:
         messages.error(

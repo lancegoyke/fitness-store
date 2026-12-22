@@ -94,8 +94,13 @@ def contact_view(request):
         form = ContactForm()
     else:
         form = ContactForm(request.POST)
+        # Fails open: Turnstile still stands guard, and a lost message is worse.
         if form.is_valid() and address_over_limit(
-            request, "contact:rate", settings.CONTACT_PER_IP_PER_HOUR, 3600
+            request,
+            "contact:rate",
+            settings.CONTACT_PER_IP_PER_HOUR,
+            3600,
+            fail_closed=False,
         ):
             status = 429
             messages.error(

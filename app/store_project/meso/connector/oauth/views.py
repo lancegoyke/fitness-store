@@ -273,6 +273,11 @@ class RegistrationView(DynamicClientRegistrationView):
     """
 
     def post(self, request, *args, **kwargs):
+        rejected, submitted = _check_registration_body(request)
+        if rejected is not None:
+            return rejected
+        # Counted only once the body is acceptable: Claude's servers share
+        # addresses, and junk must not use up other coaches' registrations.
         if registration_rate_limited(request):
             response = _registration_error(
                 "temporarily_unavailable",
@@ -281,9 +286,6 @@ class RegistrationView(DynamicClientRegistrationView):
             )
             response["Retry-After"] = "3600"
             return response
-        rejected, submitted = _check_registration_body(request)
-        if rejected is not None:
-            return rejected
         with transaction.atomic():
             response = super().post(request, *args, **kwargs)
             if response.status_code != 201:

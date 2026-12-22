@@ -4,8 +4,10 @@ from datetime import timedelta
 from unittest import mock
 
 import pytest
+from allauth.account.adapter import get_adapter
 from django.core import mail
 from django.core.cache import cache
+from django.core.exceptions import PermissionDenied
 from django.test import Client
 from django.test import RequestFactory
 from django.urls import reverse
@@ -13,7 +15,9 @@ from django.utils import timezone
 from oauth2_provider.models import get_access_token_model
 from store_project.admin_honeypot.models import LoginAttempt
 from store_project.meso.models import CoachInvite
+from store_project.meso.models import SandboxSession
 from store_project.meso.tests.test_connector_oauth import mint
+from store_project.meso.tests.test_connector_oauth import register
 from store_project.ratelimit import address_over_limit
 from store_project.ratelimit import client_ip
 from store_project.users.factories import UserFactory
@@ -61,11 +65,21 @@ def test_only_the_trusted_header_is_read():
     assert client_ip(request) == VISITOR
 
 
-@pytest.mark.parametrize("value", [None, "", "junk", "203.0.113.7, 203.0.113.8"])
-def test_a_missing_or_unusable_header_falls_back_to_the_peer(value):
+UNUSABLE = [None, "", "junk", "203.0.113.7, 203.0.113.8"]
+
+
+@pytest.mark.parametrize(
+    "value", [*UNUSABLE, VISITOR, f"{VISITOR}:4711", f" {VISITOR} ", "[2001:db8::1]:80"]
+)
+def test_the_address_is_the_one_allauth_counts(value):
     meta = {} if value is None else {"HTTP_X_REAL_IP": value}
     request = request_with(HTTP_X_FORWARDED_FOR="198.51.100.1", **meta)
-    assert client_ip(request) == CADDY
+    try:
+        expected = get_adapter().get_client_ip(request)
+    except PermissionDenied:
+        expected = None
+    assert client_ip(request) == expected
+    assert (expected is None) == (value in UNUSABLE)
 
 
 def test_the_header_is_ignored_where_no_proxy_is_trusted(settings):
@@ -75,7 +89,9 @@ def test_the_header_is_ignored_where_no_proxy_is_trusted(settings):
 
 def test_ipv6_counts_per_64_and_mapped_ipv4_counts_per_address():
     def over(ip):
-        return address_over_limit(request_with(HTTP_X_REAL_IP=ip), "t", 1, 60)
+        return address_over_limit(
+            request_with(HTTP_X_REAL_IP=ip), "t", 1, 60, fail_closed=True
+        )
 
     assert [over("2001:db8:1:1::1"), over("2001:db8:1:1::2")] == [False, True]
     assert over("2001:db8:1:2::1") is False
@@ -196,7 +212,8 @@ def test_a_flood_of_refusals_is_logged_once_per_address(warnings, what):
 
 
 def test_a_flood_never_affects_a_real_coach_at_the_same_address(warnings):
-    app, tokens = mint(UserFactory())
+    app = register(from_address(VISITOR)).json()
+    app, tokens = mint(UserFactory(), app=app)
     for what in ("token", "revoke", "bearer"):
         refuse(what, VISITOR, 5)
     assert warnings.call_count == 3
@@ -294,3 +311,80 @@ def test_coach_requests_are_limited(settings):
         url, {"email": "coach@example.com"}, follow=True, **headers(VISITOR)
     )
     assert "sent a lot of invites" in page.content.decode()
+
+
+# --- when a limiter cannot count: no usable address, or a failing cache ---------------
+
+CONTACT = {
+    "subject": "Hi",
+    "message": "Hello",
+    "user_email": "a@example.com",
+    "cf-turnstile-response": "token",
+}
+
+
+@pytest.fixture(params=["empty header", "no header", "junk header", "cache down"])
+def uncountable(request, settings):
+    """Request headers for a visitor nobody can count."""
+    settings.MESO_MCP_ENABLED = True
+    if request.param == "cache down":
+        down = mock.Mock(side_effect=OSError("OOM command not allowed"))
+        with mock.patch.multiple(cache, add=down, incr=down):
+            yield headers(VISITOR)
+        return
+    value = {"empty header": "", "no header": None, "junk header": "junk"}
+    extra = value[request.param]
+    yield headers() if extra is None else {**headers(), "HTTP_X_REAL_IP": extra}
+
+
+def test_contact_form_still_sends(uncountable, settings):
+    settings.CONTACT_PER_IP_PER_HOUR = 1
+    url = reverse("pages:contact")
+    codes = [Client().post(url, CONTACT, **uncountable).status_code for _ in range(3)]
+    assert codes == [200] * 3
+    assert len(mail.outbox) == 6
+
+
+def test_demo_is_busy(uncountable):
+    response = Client().get(reverse("meso:sandbox_enter"), **uncountable)
+    assert response.status_code == 302
+    assert not SandboxSession.objects.exists()
+
+
+def test_client_registration_is_refused_not_an_error(uncountable):
+    assert register(Client(**uncountable)).status_code == 429
+
+
+def test_uncountable_requests_do_not_use_up_a_shared_budget(settings):
+    settings.MESO_MCP_ENABLED = True
+    settings.MESO_MCP_DCR_PER_IP_PER_HOUR = 1
+    for _ in range(3):
+        register(Client(**headers()))
+    assert register(Client(**headers(CADDY))).status_code == 201
+
+
+def test_invites_still_send_when_the_cache_is_down(django_capture_on_commit_callbacks):
+    client = Client()
+    client.force_login(UserFactory())
+    down = mock.Mock(side_effect=OSError("OOM command not allowed"))
+    with (
+        mock.patch.multiple(cache, add=down, incr=down),
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        url = reverse("meso:coach_invite")
+        response = post(url, {"email": "one@example.com"}, VISITOR, client=client)
+    assert response.status_code == 302
+    assert len(mail.outbox) == 1
+
+
+# --- client registration ---------------------------------------------------------------
+
+
+def test_malformed_registrations_do_not_use_up_the_budget(settings):
+    settings.MESO_MCP_ENABLED = True
+    settings.MESO_MCP_DCR_PER_IP_PER_HOUR = 1
+    client = from_address(VISITOR)
+    bad = [register(client, redirect_uris=["https://evil.example/cb"]) for _ in "123"]
+    assert [r.status_code for r in bad] == [400] * 3
+    assert register(client).status_code == 201
+    assert register(client).status_code == 429
