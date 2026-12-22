@@ -45,12 +45,15 @@ from django.core.cache import cache
 from django.http import HttpResponse
 from django.http import JsonResponse
 
+from store_project.ratelimit import address_over_limit
+
 from . import tool_specs
 from . import tools
 from .oauth.access import public_base_url
 from .oauth.resource import authenticate_request
 from .oauth.resource import unauthorized_response
 from .oauth.views import gated
+from .oauth.views import too_many_requests
 from .tools import ConnectorError
 from .validation import as_int
 
@@ -489,9 +492,26 @@ def _process(user, msg, header, *, in_batch, budget=None):
     return _dispatch(user, msg, budget), 200
 
 
+def _bad_token_limit(request, *, count):
+    return address_over_limit(
+        request,
+        "meso:mcp:badtoken",
+        settings.MESO_MCP_AUTH_PER_IP_PER_MINUTE,
+        60,
+        count=count,
+    )
+
+
 def _handle(request):
+    # Only rejected tokens count. A request with no token is how Claude discovers
+    # the sign-in flow, and valid calls have their own per-user limit.
+    has_token = "authorization" in request.headers
+    if has_token and _bad_token_limit(request, count=False):
+        return too_many_requests()
     user = authenticate_request(request)
     if user is None:
+        if has_token:
+            _bad_token_limit(request, count=True)
         return unauthorized_response(request)
     if request.method != "POST":
         response = HttpResponse(status=405)

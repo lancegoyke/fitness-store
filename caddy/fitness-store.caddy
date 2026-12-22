@@ -33,6 +33,8 @@ yourdomain.com {
         lb_retries 2
         fail_duration 10s
 
+        # The app's rate limits trust X-Real-IP (ALLAUTH_TRUSTED_CLIENT_IP_HEADER).
+        # This replaces whatever the visitor sent; removing it makes sign-in 403.
         header_up X-Real-IP {remote_host}
         header_up X-Forwarded-Proto {scheme}
         header_up X-Forwarded-Host {host}

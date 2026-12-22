@@ -14,7 +14,6 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.mixins import UserPassesTestMixin
 from django.contrib.auth.views import redirect_to_login
-from django.core.cache import cache
 from django.core.exceptions import PermissionDenied
 from django.core.exceptions import ValidationError
 from django.core.signing import BadSignature
@@ -56,6 +55,9 @@ from store_project.notifications.emails import send_invite_accepted_email
 from store_project.notifications.emails import send_relationship_ended_email
 from store_project.notifications.emails import send_relationship_restored_email
 from store_project.notifications.push import record_push_click
+from store_project.ratelimit import address_over_limit
+from store_project.ratelimit import client_ip
+from store_project.ratelimit import over_limit
 from store_project.users.staff_passkey import staff_surface_allowed
 
 from . import adherence as meso_adherence
@@ -1588,33 +1590,25 @@ def plan_create(request, pk):
     return redirect("meso:designer_plan", plan_id=plan.pk)
 
 
-def _client_ip(request):
-    """The visitor's IP for a ``SandboxSession`` — prod sits behind Caddy.
-
-    Prefers the first hop of ``X-Forwarded-For`` (the original client, set by
-    the reverse proxy); falls back to ``REMOTE_ADDR`` for a direct connection
-    (local dev, tests).
-    """
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.META.get("REMOTE_ADDR")
+def _sandbox_rate_limited(request):
+    """Whether this address has minted too many sandboxes this hour."""
+    return address_over_limit(
+        request, "meso:sandbox:rate", settings.MESO_SANDBOX_PER_IP_PER_HOUR, 3600
+    )
 
 
-def _sandbox_rate_limited(ip):
-    """Whether this IP has minted too many sandboxes in the rolling hour.
-
-    Cache-counted: ``cache.add`` seeds the counter with its one-hour TTL (a
-    no-op when it already exists), then ``incr`` bumps it — on Redis ``INCR``
-    preserves the TTL, so the window rolls rather than resets. Counts
-    *attempts*, so hammering past the limit never re-opens it early.
-    """
-    if not ip:
-        return False  # unattributable (no proxy header, no REMOTE_ADDR)
-    key = f"meso:sandbox:rate:{ip}"
-    cache.add(key, 0, timeout=3600)
-    count = cache.incr(key)
-    return count > settings.MESO_SANDBOX_PER_IP_PER_HOUR
+def _invite_email_limited(request):
+    """Count an email this user is about to send a stranger; flash when over."""
+    limited = over_limit(
+        f"meso:invite:rate:{request.user.pk}",
+        settings.MESO_INVITE_EMAILS_PER_USER_PER_HOUR,
+        3600,
+    )
+    if limited:
+        messages.error(
+            request, "You've sent a lot of invites this hour. Please try again later."
+        )
+    return limited
 
 
 @require_GET
@@ -1645,11 +1639,11 @@ def sandbox_enter(request):
     busy = "The demo is busy right now — please try again in a little while."
     # Cheap unlocked pre-check; the authoritative cap is re-checked under the
     # creation lock inside ``create_sandbox`` (#673).
-    if meso_sandbox.at_capacity() or _sandbox_rate_limited(_client_ip(request)):
+    if meso_sandbox.at_capacity() or _sandbox_rate_limited(request):
         messages.info(request, busy)
         return _noindex(redirect("meso:roster"))
     try:
-        user = meso_sandbox.create_sandbox(source_ip=_client_ip(request))
+        user = meso_sandbox.create_sandbox(source_ip=client_ip(request))
     except meso_sandbox.SandboxBusy:
         messages.info(request, busy)
         return _noindex(redirect("meso:roster"))
@@ -4575,6 +4569,8 @@ def athlete_request_coach(request):
     except ValidationError:
         messages.error(request, "Enter a valid email address.")
         return redirect("meso:athlete_home")
+    if _invite_email_limited(request):
+        return redirect("meso:athlete_home")
     coach = (
         User.objects.filter(email__iexact=email, coach_profile__isnull=False)
         .select_related("coach_profile")
@@ -4755,6 +4751,8 @@ def coach_invite(request):
     if email == CoachInvite.normalize_email(request.user.email):
         messages.error(request, "You can't invite yourself.")
         return redirect("meso:roster")
+    if _invite_email_limited(request):
+        return redirect("meso:roster")
     # No seat gate here (#649): the invite goes out even at the free cap, since
     # the coach may be about to upgrade. An invitee who can't be seated yet is
     # parked as a waiting acceptance when they claim; the warning below says so.
@@ -4862,6 +4860,8 @@ def coach_invite_resend(request, token):
             "Invites are disabled in the demo — create a free account to work "
             "with real athletes.",
         )
+        return redirect("meso:roster")
+    if _invite_email_limited(request):
         return redirect("meso:roster")
     with transaction.atomic():
         invite = get_object_or_404(

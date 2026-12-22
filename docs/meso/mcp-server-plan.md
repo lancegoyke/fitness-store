@@ -541,6 +541,7 @@ Added with the OAuth authorization server (#754). Code:
 | `MESO_MCP_ALLOWED_EMAILS` | empty (nobody) | Comma-separated account emails allowed to connect; `*` = everyone. Case-insensitive. Checked before the consent screen and again on every resource request. |
 | `MESO_MCP_PUBLIC_URL` | `DOMAIN_URL` without trailing slash | Public https origin. The issuer, both metadata documents, the `WWW-Authenticate` challenge and the resource identifier (`<origin>/meso/mcp`) all come from it, never from the request. Set it explicitly behind a tunnel. |
 | `MESO_MCP_DCR_PER_IP_PER_HOUR` | `30` | Anonymous client registrations per client IP per rolling hour (429 after). |
+| `MESO_MCP_AUTH_PER_IP_PER_MINUTE` | `60` | Token requests, revoke requests and rejected bearer tokens, each per client address per minute (429 after). |
 | `MESO_MCP_CALLS_PER_MINUTE` | `60` | `tools/call` per user per minute on the MCP endpoint (rate limited past it). |
 
 The library's models are not in the Django admin (unregistered in

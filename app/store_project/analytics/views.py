@@ -40,7 +40,7 @@ from .track import track
 def _rate_limited(user):
     """Whether this user has posted too many beacon events this hour.
 
-    Same cache-counted idiom as ``meso.views._sandbox_rate_limited`` (read
+    Same cache-counted idiom as ``store_project.ratelimit.over_limit`` (read
     that one first) — ``cache.add`` seeds the counter with its one-hour TTL
     (a no-op once it exists), then ``incr`` bumps it, which on Redis
     preserves the existing TTL rather than resetting it on every hit.
@@ -106,7 +106,7 @@ def track_beacon(request):
 
     1. anonymous → 204, nothing recorded (see the module docstring).
     2. the rate limit → 429. First, so it counts every authenticated
-       *attempt* — the same reasoning as ``meso.views._sandbox_rate_limited``
+       *attempt* — the same reasoning as ``store_project.ratelimit.over_limit``
        ("counts attempts, so hammering past the limit never re-opens it
        early"). A limiter that only counted well-formed posts would let a
        client send malformed ones at no budget cost, which is exactly the

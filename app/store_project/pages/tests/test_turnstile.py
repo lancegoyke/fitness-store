@@ -170,18 +170,6 @@ class TestHostnameCheckConfiguration:
             assert turnstile.verify("a-token").success
 
 
-class TestClientIp:
-    def test_prefers_the_first_forwarded_hop(self, rf):
-        request = rf.post("/contact/", HTTP_X_FORWARDED_FOR="203.0.113.7, 10.0.0.1")
-
-        assert turnstile.client_ip(request) == "203.0.113.7"
-
-    def test_falls_back_to_remote_addr(self, rf):
-        request = rf.post("/contact/", REMOTE_ADDR="198.51.100.4")
-
-        assert turnstile.client_ip(request) == "198.51.100.4"
-
-
 @pytest.mark.parametrize(
     "codes,expected",
     [

@@ -12,6 +12,8 @@ from store_project.notifications.emails import send_contact_emails
 from store_project.pages import turnstile
 from store_project.pages.forms import ContactForm
 from store_project.pages.models import Page
+from store_project.ratelimit import address_over_limit
+from store_project.ratelimit import client_ip
 
 # Where to send someone whose message could not go through the form.
 EMAIL_FALLBACK = "email me directly: lance [at] lancegoyke [dot] com"
@@ -86,18 +88,28 @@ def _send_contact_message(request, form):
 
 
 def contact_view(request):
+    status = 200
     if request.method == "GET":
         # Render the form
         form = ContactForm()
     else:
         form = ContactForm(request.POST)
-        if form.is_valid():
+        if form.is_valid() and address_over_limit(
+            request, "contact:rate", settings.CONTACT_PER_IP_PER_HOUR, 3600
+        ):
+            status = 429
+            messages.error(
+                request,
+                "You've sent several messages in a short time, so this one wasn't "
+                f"sent. Please try again in an hour, or {EMAIL_FALLBACK}",
+            )
+        elif form.is_valid():
             # Check if they are a bot. Cloudflare Turnstile is the only thing
             # standing between this form and the mail path, so a token that
             # cannot be verified never reaches send_contact_emails.
             result = turnstile.verify(
                 request.POST.get(turnstile.TOKEN_FIELD, ""),
-                remote_ip=turnstile.client_ip(request),
+                remote_ip=client_ip(request),
             )
             if result.success:
                 _send_contact_message(request, form)
@@ -112,6 +124,7 @@ def contact_view(request):
         request,
         "pages/contact.html",
         {"form": form, "TURNSTILE_SITE_KEY": settings.TURNSTILE_SITE_KEY},
+        status=status,
     )
 
 

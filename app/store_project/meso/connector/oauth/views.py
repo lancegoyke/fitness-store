@@ -10,6 +10,7 @@ import functools
 import json
 from urllib.parse import urlsplit
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db import transaction
@@ -37,6 +38,7 @@ from oauth2_provider.views import OAuthServerMetadataView
 from oauthlib.oauth2.rfc6749.errors import InvalidRequestError
 
 from store_project.meso.models import ConnectorAuthorisation
+from store_project.ratelimit import address_over_limit
 
 from .access import SCOPE
 from .access import canonical_resource
@@ -92,7 +94,23 @@ def _unsupported_grant(request):
     return grant is not None and grant not in SUPPORTED_GRANTS
 
 
-def gated(view, *, csrf=False, refuse_nul=False, supported_grants_only=False):
+def too_many_requests():
+    """The 429 for a client address that is over its per-minute budget."""
+    response = JsonResponse(
+        {
+            "error": "temporarily_unavailable",
+            "error_description": "Too many requests from this address; try again later.",
+        },
+        status=429,
+    )
+    response["Retry-After"] = "60"
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+def gated(
+    view, *, csrf=False, refuse_nul=False, supported_grants_only=False, limit=None
+):
     """Wrap a view function so it answers 404 while the connector is off.
 
     The wrapper is ``csrf_exempt`` so Django's CSRF middleware (which runs
@@ -107,6 +125,9 @@ def gated(view, *, csrf=False, refuse_nul=False, supported_grants_only=False):
 
     ``supported_grants_only=True`` (the token endpoint) answers 400
     ``unsupported_grant_type`` for any other grant; see ``_unsupported_grant``.
+
+    ``limit="name"`` counts every request against the caller's address and
+    answers 429 past ``MESO_MCP_AUTH_PER_IP_PER_MINUTE``, before reading the body.
     """
     inner = csrf_protect(view) if csrf else view
 
@@ -114,6 +135,13 @@ def gated(view, *, csrf=False, refuse_nul=False, supported_grants_only=False):
     def wrapper(request, *args, **kwargs):
         if not connector_enabled():
             raise Http404("Not found")
+        if limit and address_over_limit(
+            request,
+            f"meso:mcp:{limit}",
+            settings.MESO_MCP_AUTH_PER_IP_PER_MINUTE,
+            60,
+        ):
+            return too_many_requests()
         if refuse_nul and _carries_nul(request):
             return JsonResponse(
                 {

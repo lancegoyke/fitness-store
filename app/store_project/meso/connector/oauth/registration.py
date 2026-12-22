@@ -10,9 +10,8 @@ Client ID Metadata Documents (CIMD) are deferred: the library setting stays off.
 from urllib.parse import urlsplit
 
 from django.conf import settings
-from django.core.cache import cache
 
-from store_project.pages.turnstile import client_ip
+from store_project.ratelimit import address_over_limit
 
 # Claude web, desktop, mobile and Cowork. Exact match, no port, no query.
 HOSTED_REDIRECT_URIS = frozenset(
@@ -75,29 +74,10 @@ def redirect_uris_error(uris) -> str | None:
 
 
 def registration_rate_limited(request) -> bool:
-    """Count this attempt against the caller's hourly DCR budget.
-
-    Cache-counted like the sandbox limiter: ``cache.add`` seeds the counter with
-    its one-hour TTL, ``incr`` bumps it. Attempts count, not successes, so
-    hammering past the limit never re-opens it early.
-    """
-    ip = client_ip(request)
-    if not ip:
-        return False
-    key = f"meso:mcp:dcr:{ip}"
-    cache.add(key, 0, timeout=3600)
-    try:
-        count = cache.incr(key)
-    except ValueError:
-        # The counter expired between add() and incr(). Re-seed with add() (never
-        # set(), which could overwrite a count a concurrent request just made) and
-        # try once more; if that lapses too, fail closed.
-        cache.add(key, 0, timeout=3600)
-        try:
-            count = cache.incr(key)
-        except ValueError:
-            return True
-    return count > settings.MESO_MCP_DCR_PER_IP_PER_HOUR
+    """Count this attempt against the caller's hourly DCR budget."""
+    return address_over_limit(
+        request, "meso:mcp:dcr", settings.MESO_MCP_DCR_PER_IP_PER_HOUR, 3600
+    )
 
 
 def validate_registration(data: dict):
