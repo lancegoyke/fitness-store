@@ -51,6 +51,7 @@ from .oauth.access import public_base_url
 from .oauth.resource import authenticate_request
 from .oauth.resource import unauthorized_response
 from .oauth.views import gated
+from .oauth.views import note_refusal
 from .tools import ConnectorError
 from .validation import as_int
 
@@ -492,6 +493,9 @@ def _process(user, msg, header, *, in_batch, budget=None):
 def _handle(request):
     user = authenticate_request(request)
     if user is None:
+        # No token at all is just Claude discovering the sign-in flow.
+        if "authorization" in request.headers:
+            note_refusal(request, "bearer")
         return unauthorized_response(request)
     if request.method != "POST":
         response = HttpResponse(status=405)

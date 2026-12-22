@@ -375,6 +375,14 @@ MESO_SETTLE_BACKDATED_QUIET_MINUTES = int(
 MESO_SANDBOX_PER_IP_PER_HOUR = int(os.environ.get("MESO_SANDBOX_PER_IP_PER_HOUR", "5"))
 MESO_SANDBOX_MAX_CONCURRENT = int(os.environ.get("MESO_SANDBOX_MAX_CONCURRENT", "100"))
 
+# Emails a signed-in user can trigger to someone else's address (coach invites,
+# resends, athlete requests), per account per hour.
+MESO_INVITE_EMAILS_PER_USER_PER_HOUR = int(
+    os.environ.get("MESO_INVITE_EMAILS_PER_USER_PER_HOUR", "60")
+)
+# Contact form messages (each sends two emails), per visitor address per hour.
+CONTACT_PER_IP_PER_HOUR = int(os.environ.get("CONTACT_PER_IP_PER_HOUR", "10"))
+
 # Client beacon (#509 slice 3) — how many browser-only events one signed-in
 # user may post per rolling hour before `analytics.views.track_beacon` starts
 # answering 429. Cache-counted per user, the same way sandbox entry is counted
@@ -438,6 +446,11 @@ MESO_MCP_PUBLIC_URL = (
 ).rstrip("/")
 # Anonymous Dynamic Client Registration budget, per client IP per rolling hour.
 MESO_MCP_DCR_PER_IP_PER_HOUR = int(os.environ.get("MESO_MCP_DCR_PER_IP_PER_HOUR", "30"))
+# Refused token requests, revoke requests and bearer tokens per client address per
+# minute (each counted separately) before a warning is logged. Never blocks.
+MESO_MCP_REFUSALS_LOGGED_PER_MINUTE = int(
+    os.environ.get("MESO_MCP_REFUSALS_LOGGED_PER_MINUTE", "60")
+)
 # MCP tools/call budget per user per minute (fixed window, cache-counted).
 MESO_MCP_CALLS_PER_MINUTE = int(os.environ.get("MESO_MCP_CALLS_PER_MINUTE", "60"))
 # Logging. Python's root logger has no handler here, so an INFO record from a

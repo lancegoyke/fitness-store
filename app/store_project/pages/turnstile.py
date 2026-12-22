@@ -69,19 +69,6 @@ class TurnstileResult:
         return UNAVAILABLE in self.error_codes
 
 
-def client_ip(request):
-    """The visitor's IP address, or ``None`` if it cannot be determined.
-
-    Production sits behind Caddy, so the first hop of ``X-Forwarded-For`` is the
-    original client; ``REMOTE_ADDR`` covers a direct connection (local dev,
-    tests). Passed to siteverify as the optional ``remoteip`` parameter.
-    """
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.META.get("REMOTE_ADDR")
-
-
 def _hostname_allowed(hostname: str) -> bool:
     """Whether the challenge was served from a host that belongs to us."""
     allowed = [host for host in settings.TURNSTILE_ALLOWED_HOSTNAMES if host]

@@ -60,6 +60,20 @@ def test_production_settings_import_and_init_sentry():
     assert result.returncode == 0, result.stderr[-2000:]
 
 
+def test_production_counts_the_address_caddy_reports():
+    """Never fall back to Caddy's own address, shared by everyone."""
+    code = (
+        "import django; django.setup(); "
+        "from allauth.core.internal.ratelimit import get_ip; "
+        "from django.test import RequestFactory; "
+        "r = RequestFactory().post('/', REMOTE_ADDR='172.18.0.2', "
+        "HTTP_X_REAL_IP='203.0.113.7', HTTP_X_FORWARDED_FOR='198.51.100.1'); "
+        "assert get_ip(r) == '203.0.113.7', get_ip(r)"
+    )
+    result = _run(code, _production_env())
+    assert result.returncode == 0, result.stderr[-2000:]
+
+
 def test_settings_import_without_facebook_env_vars():
     """Facebook login is gone, so the app boots without its env vars.
 

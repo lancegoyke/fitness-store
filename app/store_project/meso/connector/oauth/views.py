@@ -10,6 +10,7 @@ import functools
 import json
 from urllib.parse import urlsplit
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.db import transaction
@@ -37,6 +38,7 @@ from oauth2_provider.views import OAuthServerMetadataView
 from oauthlib.oauth2.rfc6749.errors import InvalidRequestError
 
 from store_project.meso.models import ConnectorAuthorisation
+from store_project.ratelimit import warn_past_limit
 
 from .access import SCOPE
 from .access import canonical_resource
@@ -92,7 +94,25 @@ def _unsupported_grant(request):
     return grant is not None and grant not in SUPPORTED_GRANTS
 
 
-def gated(view, *, csrf=False, refuse_nul=False, supported_grants_only=False):
+def note_refusal(request, what):
+    """Count a refused credential for the caller's address; log a flood of them.
+
+    Deliberately never answers 429. Claude's servers share addresses between
+    coaches, so a block would let one user shut out others. Even replacing only
+    refusals would: an expired access token must get its 401, because that is
+    what makes Claude refresh. Codes and tokens are too long to guess.
+    """
+    warn_past_limit(
+        request,
+        f"meso:mcp:refused:{what}",
+        settings.MESO_MCP_REFUSALS_LOGGED_PER_MINUTE,
+        60,
+    )
+
+
+def gated(
+    view, *, csrf=False, refuse_nul=False, supported_grants_only=False, watch=None
+):
     """Wrap a view function so it answers 404 while the connector is off.
 
     The wrapper is ``csrf_exempt`` so Django's CSRF middleware (which runs
@@ -107,13 +127,12 @@ def gated(view, *, csrf=False, refuse_nul=False, supported_grants_only=False):
 
     ``supported_grants_only=True`` (the token endpoint) answers 400
     ``unsupported_grant_type`` for any other grant; see ``_unsupported_grant``.
+
+    ``watch="name"`` counts refused (4xx) requests; see ``note_refusal``.
     """
     inner = csrf_protect(view) if csrf else view
 
-    @functools.wraps(view)
-    def wrapper(request, *args, **kwargs):
-        if not connector_enabled():
-            raise Http404("Not found")
+    def answer(request, *args, **kwargs):
         if refuse_nul and _carries_nul(request):
             return JsonResponse(
                 {
@@ -131,6 +150,15 @@ def gated(view, *, csrf=False, refuse_nul=False, supported_grants_only=False):
                 status=400,
             )
         return inner(request, *args, **kwargs)
+
+    @functools.wraps(view)
+    def wrapper(request, *args, **kwargs):
+        if not connector_enabled():
+            raise Http404("Not found")
+        response = answer(request, *args, **kwargs)
+        if watch and 400 <= response.status_code < 500:
+            note_refusal(request, watch)
+        return response
 
     wrapper.csrf_exempt = True
     # A disabled route must 404, not be 301-redirected to its slash twin first
@@ -245,6 +273,11 @@ class RegistrationView(DynamicClientRegistrationView):
     """
 
     def post(self, request, *args, **kwargs):
+        rejected, submitted = _check_registration_body(request)
+        if rejected is not None:
+            return rejected
+        # Counted only once the body is acceptable: Claude's servers share
+        # addresses, and junk must not use up other coaches' registrations.
         if registration_rate_limited(request):
             response = _registration_error(
                 "temporarily_unavailable",
@@ -253,9 +286,6 @@ class RegistrationView(DynamicClientRegistrationView):
             )
             response["Retry-After"] = "3600"
             return response
-        rejected, submitted = _check_registration_body(request)
-        if rejected is not None:
-            return rejected
         with transaction.atomic():
             response = super().post(request, *args, **kwargs)
             if response.status_code != 201:

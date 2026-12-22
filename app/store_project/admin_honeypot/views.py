@@ -8,6 +8,7 @@ from django.views import generic
 from store_project.admin_honeypot.forms import HoneypotLoginForm
 from store_project.admin_honeypot.models import LoginAttempt
 from store_project.admin_honeypot.signals import honeypot
+from store_project.ratelimit import client_ip
 
 
 class AdminHoneypot(generic.FormView):
@@ -48,7 +49,7 @@ class AdminHoneypot(generic.FormView):
         instance = LoginAttempt.objects.create(
             username=self.request.POST.get("username"),
             session_key=self.request.session.session_key,
-            ip_address=self.request.META.get("REMOTE_ADDR"),
+            ip_address=client_ip(self.request),
             user_agent=self.request.headers.get("user-agent"),
             path=self.request.get_full_path(),
         )

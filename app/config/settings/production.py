@@ -83,3 +83,8 @@ SECURE_BROWSER_XSS_FILTER = True
 X_FRAME_OPTIONS = "DENY"
 SECURE_SSL_REDIRECT = True
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+# Caddy overwrites this header with the visitor's address
+# (caddy/fitness-store.caddy). Without it allauth counts Caddy's own address, so
+# every visitor shares one sign-in limit. allauth answers 403 to a rate-limited
+# form post that lacks the header; store_project.ratelimit reads it too.
+ALLAUTH_TRUSTED_CLIENT_IP_HEADER = "X-Real-IP"
