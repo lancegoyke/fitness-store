@@ -244,6 +244,10 @@ AWS_ACCESS_KEY_ID = get_env_var("AWS_ACCESS_KEY_ID")
 AWS_SECRET_ACCESS_KEY = get_env_var("AWS_SECRET_ACCESS_KEY")
 
 
+# Image types the markdown editor accepts.
+MARKDOWNX_UPLOAD_CONTENT_TYPES = ("image/jpeg", "image/png", "image/gif")
+
+
 # User Management
 
 SITE_ID = 1

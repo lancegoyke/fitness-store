@@ -8,6 +8,8 @@ from django.views.decorators.csrf import csrf_exempt
 from store_project.exercises.sitemaps import ExerciseSitemap
 from store_project.meso.connector.server import mcp_endpoint
 from store_project.notifications.views import ScopedSESEventWebhookView
+from store_project.pages.markdown_editor import EditorPreviewView
+from store_project.pages.markdown_editor import EditorUploadView
 from store_project.pages.sitemaps import PageSitemap
 from store_project.products.sitemaps import BookSitemap
 from store_project.products.sitemaps import ProgramSitemap
@@ -36,7 +38,13 @@ urlpatterns = [
         include("store_project.admin_honeypot.urls", namespace="admin_honeypot"),
     ),
     path("staff/passkey-required/", passkey_required, name="passkey_required"),
-    path("markdownx/", include("markdownx.urls")),
+    # The project's own views for the two editor URLs.
+    path("markdownx/upload/", EditorUploadView.as_view(), name="markdownx_upload"),
+    path(
+        "markdownx/markdownify/",
+        EditorPreviewView.as_view(),
+        name="markdownx_markdownify",
+    ),
     path("backside/clearcache/", include("clearcache.urls")),
     # Staff email deliverability dashboard (#507 part 2). Must precede the
     # bare "backside/" admin mount below — that one catches everything else
