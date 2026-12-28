@@ -2409,6 +2409,19 @@ body > main.content {
   font-size: inherit;
 }
 
+/* "Passwords were reset" line on the sign-in pages (NEW_PASSWORD_NOTICE). */
+.new-password-notice {
+  padding: var(--s-1);
+  border: 1px solid var(--border);
+  border-radius: var(--border-radius);
+  background-color: var(--muted);
+  font-size: var(--s-1);
+}
+
+.new-password-notice a {
+  font-size: inherit;
+}
+
 /* Label sits just above its input; the form spaces whole fields apart. */
 .auth-card__panel form > .stack,
 .auth-card__panel form > fieldset > .stack {
