@@ -12,6 +12,8 @@ class UsersConfig(AppConfig):
         except ImportError:
             pass
 
+        from store_project.users import account_admins
         from store_project.users import task_guard
 
+        account_admins.install()
         task_guard.install()

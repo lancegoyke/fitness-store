@@ -4,6 +4,7 @@ from django.contrib.auth import get_user_model
 from django.utils.translation import gettext_lazy as _
 
 from store_project.meso.admin import CascadeLockDeleteMixin
+from store_project.users.account_admins import SuperuserOnlyMixin
 from store_project.users.forms import UserChangeForm
 from store_project.users.forms import UserCreationForm
 
@@ -11,7 +12,7 @@ User = get_user_model()
 
 
 @admin.register(User)
-class UserAdmin(CascadeLockDeleteMixin, auth_admin.UserAdmin):
+class UserAdmin(SuperuserOnlyMixin, CascadeLockDeleteMixin, auth_admin.UserAdmin):
     cascade_lock_helper = "lock_cascade_parents"
     lock_delete_coach_mutexes = True
     form = UserChangeForm
