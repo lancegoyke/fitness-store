@@ -1,9 +1,10 @@
-"""Account admins are for superusers only.
+"""Account and site admins are for superusers only.
 
 Users, groups, email addresses, social logins, passkeys and other sign-in
 records decide who can sign in as whom, and with what access. Model permissions
 are too coarse for that, so in the Django admin only superusers may see or
-manage them, whatever permissions another staff account holds.
+manage them, whatever permissions another staff account holds. The same goes for
+the Sites record, which sign-in and the links in emails depend on.
 
 :func:`install` covers every model of the apps in :data:`ACCOUNT_APPS`, so a
 model a package registers in a later release is covered too. It narrows who may
@@ -16,6 +17,7 @@ ACCOUNT_APPS = (
     "allauth",
     "django.contrib.auth",
     "django.contrib.sessions",
+    "django.contrib.sites",
     "oauth2_provider",
     "store_project.users",
 )

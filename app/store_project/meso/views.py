@@ -3995,8 +3995,7 @@ def manifest_webmanifest(request):
 #     checks the date client-side (#756); a cached logger would post on every
 #     intermediate date of a typed year.
 # v20: meso_push.js replaces a browser push subscription made with an old VAPID
-#     key (the key was rotated after the 2026-12-15 intrusion); a cached copy
-#     would keep re-posting the dead subscription.
+#     key; a cached copy would keep re-posting the dead subscription.
 PWA_CACHE_VERSION = "meso-pwa-v20"
 
 

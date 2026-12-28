@@ -1,7 +1,7 @@
 """The token endpoint answers 400 for any grant outside the two we support.
 
 django-oauth-toolkit's ``TokenView.post`` special-cases the device-code grant
-and reads ``request.POST["device_code"]`` directly, so a scanner POSTing
+and reads ``request.POST["device_code"]`` directly, so a request with
 ``grant_type=urn:ietf:params:oauth:grant-type:device_code`` without a
 ``device_code`` got a 500 (``MultiValueDictKeyError``, Sentry
 MASTERING-FITNESS-6D). Only ``authorization_code`` and ``refresh_token`` are

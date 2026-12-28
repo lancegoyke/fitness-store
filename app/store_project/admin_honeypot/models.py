@@ -7,9 +7,6 @@ class LoginAttempt(models.Model):
     ip_address = models.GenericIPAddressField(
         _("ip address"), protocol="both", blank=True, null=True
     )
-    session_key = models.CharField(
-        _("session key"), max_length=50, blank=True, null=True
-    )
     user_agent = models.TextField(_("user-agent"), blank=True, null=True)
     timestamp = models.DateTimeField(_("timestamp"), auto_now_add=True)
     path = models.TextField(_("path"), blank=True, null=True)

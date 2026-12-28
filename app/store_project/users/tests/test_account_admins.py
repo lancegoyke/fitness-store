@@ -1,4 +1,4 @@
-"""In the Django admin, only superusers may see or manage accounts."""
+"""In the Django admin, only superusers may see or manage accounts and sites."""
 
 import pytest
 from allauth.account.models import EmailAddress
@@ -10,6 +10,7 @@ from allauth.socialaccount.models import SocialToken
 from django.contrib import admin
 from django.contrib.auth.models import Group
 from django.contrib.auth.models import Permission
+from django.contrib.sites.models import Site
 from django.db.models import CASCADE
 from django.urls import reverse
 from oauth2_provider.models import get_application_model
@@ -32,6 +33,7 @@ MODELS = (
     SocialAccount,
     SocialApp,
     SocialToken,
+    Site,
 )
 PASSWORD = "a-long-new-passphrase-42"
 
@@ -62,6 +64,8 @@ def _row(model):
         return UserFactory()
     if model is Group:
         return Group.objects.create(name="editors")
+    if model is Site:
+        return Site.objects.create(domain="other.example.com", name="Other")
     if model is SocialApp:
         return SocialApp.objects.create(provider="google", name="g", client_id="c")
     owner = UserFactory()
@@ -274,6 +278,18 @@ def test_staff_cannot_look_up_users_through_autocomplete(client, staff):
     assert response.status_code == 403
 
 
+def test_staff_cannot_change_or_delete_the_current_site(client, staff):
+    site = Site.objects.get_current()
+    change = {"domain": "changed.example.com", "name": "Changed"}
+    assert client.post(_url(Site, "change", site.pk), change).status_code == 403
+    assert (
+        client.post(_url(Site, "delete", site.pk), {"post": "yes"}).status_code == 403
+    )
+    assert Site.objects.get(pk=site.pk).domain == site.domain
+    client.logout()
+    assert client.get(reverse("account_login")).status_code == 200
+
+
 def test_staff_can_still_use_other_admins_and_change_their_own_password(client, staff):
     assert client.get(_url(Page, "changelist")).status_code == 200
     assert client.get(_url(Page, "add")).status_code == 200
@@ -303,6 +319,14 @@ def test_superusers_can_still_manage_users(client, superuser):
     response = client.post(_url(User, "delete", user.pk), {"post": "yes"})
     assert response.status_code == 302
     assert not User.objects.filter(pk=user.pk).exists()
+
+
+def test_superusers_can_still_change_the_site(client, superuser):
+    site = _row(Site)
+    change = {"domain": "changed.example.com", "name": "Changed"}
+    assert client.post(_url(Site, "change", site.pk), change).status_code == 302
+    site.refresh_from_db()
+    assert site.domain == "changed.example.com"
 
 
 def test_superusers_can_still_mark_an_email_address_verified(client, superuser):

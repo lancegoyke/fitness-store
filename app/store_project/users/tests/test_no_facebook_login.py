@@ -1,9 +1,9 @@
 """Facebook login is removed; Google and email login keep working.
 
-The Facebook app is dead and its secret leaked, so the provider is gone rather
-than rotated. These guards pin the auth pages to Google + email only, and pin
-the way back in for the one account that only ever signed in with Facebook: it
-has an unusable password, so a password reset is its only route.
+The Facebook app is no longer in use, so the provider is gone. These guards pin
+the auth pages to Google + email only, and pin the way back in for an account
+that only ever signed in with Facebook: it has an unusable password, so a
+password reset is its only route.
 """
 
 import importlib

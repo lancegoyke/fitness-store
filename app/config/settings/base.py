@@ -246,6 +246,8 @@ AWS_SECRET_ACCESS_KEY = get_env_var("AWS_SECRET_ACCESS_KEY")
 
 # Image types the markdown editor accepts.
 MARKDOWNX_UPLOAD_CONTENT_TYPES = ("image/jpeg", "image/png", "image/gif")
+# The editor's preview renders the way the pages do.
+MARKDOWNX_MARKDOWNIFY_FUNCTION = "store_project.rendering.render_markdown"
 
 
 # User Management

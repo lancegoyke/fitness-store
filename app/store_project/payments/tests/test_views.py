@@ -303,7 +303,7 @@ def test_stripe_webhook_payment_session_unknown_product_grants_nothing(user: Use
 
 
 # ---------------------------------------------------------------------------
-# Scanner-triggered 500s (Sentry MASTERING-FITNESS-6E/6F/6G). Bad input must
+# Malformed requests (Sentry MASTERING-FITNESS-6E/6F/6G). Bad input must
 # answer 4xx and never reach Stripe.
 # ---------------------------------------------------------------------------
 

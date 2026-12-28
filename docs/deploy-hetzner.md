@@ -5,7 +5,7 @@ CLI. The box already hosts other apps behind a single shared **Caddy** reverse
 proxy (auto Let's Encrypt TLS). The other apps reach Caddy over the shared
 `proxy` Docker network; this app's web container is instead on its own
 `fitness-store-edge` network (Caddy joins both), so it shares no network with
-the other apps (since 2026-12-16, after the intrusion). This app
+the other apps. This app
 ships its **own** Postgres 17 + Redis 7 containers; media stays on **AWS S3** and
 email on **AWS SES** (unchanged from Heroku).
 

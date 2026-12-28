@@ -103,11 +103,9 @@ def send_contact_emails(message_subject: str, message: str, user_email: str) -> 
            it arrived rather than vanishing into nothing.
 
     The acknowledgement deliberately repeats **nothing** from the form -- not
-    the subject, not the body. Both are attacker-controlled, and the address it
-    goes to is attacker-chosen, so echoing them turns this form into a way to
-    send arbitrary text to arbitrary strangers over our own domain. That costs
-    us sender reputation on SES and is exactly what the spam runs were using it
-    for. The owner's copy still contains everything.
+    the subject, not the body. The sender chooses both, and the address it goes
+    to, and our mail must not carry a visitor's text to an address nobody has
+    confirmed. The owner's copy still contains everything.
 
     Args:
         message_subject: the subject the sender typed (owner's copy only).

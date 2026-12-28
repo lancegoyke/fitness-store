@@ -72,11 +72,11 @@
     {% for program in programs %}
       products.push({
         item_id: '{{ program.id }}',
-        item_name: '{{ program.name }}',
+        item_name: '{{ program.name|escapejs }}',
         index: {{ forloop.counter }},
         item_list_name: 'Programs',
         item_list_id: 'programs',
-        item_brand: '{{ program.author }}',
+        item_brand: '{{ program.author|escapejs }}',
         item_category: 'programs',
         price: {{ program.price }},
         currency: 'USD',

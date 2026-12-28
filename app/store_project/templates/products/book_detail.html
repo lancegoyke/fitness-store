@@ -97,7 +97,7 @@
   </div>
 
   <div class="stack center" style="margin-top: var(--s5);">
-    {% autoescape off %} {{ content }} {% endautoescape %}
+    {{ content }}
   </div>
 
 {% endblock content %}
@@ -111,8 +111,8 @@
     gtag('event', 'view_item', {
       items: [{
         item_id: '{{ book.id }}',
-        item_name: '{{ book.name }}',
-        item_brand: '{{ book.author }}',
+        item_name: '{{ book.name|escapejs }}',
+        item_brand: '{{ book.author|escapejs }}',
         item_category: 'books',
         price: {{ book.price }},
         currency: 'USD',

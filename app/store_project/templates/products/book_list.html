@@ -72,11 +72,11 @@
     {% for book in books %}
       products.push({
         item_id: '{{ book.id }}',
-        item_name: '{{ book.name }}',
+        item_name: '{{ book.name|escapejs }}',
         index: {{ forloop.counter }},
         item_list_name: 'Books',
         item_list_id: 'books',
-        item_brand: '{{ book.author }}',
+        item_brand: '{{ book.author|escapejs }}',
         item_category: 'books',
         price: {{ book.price }},
         currency: 'USD',

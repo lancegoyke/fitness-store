@@ -2,10 +2,9 @@
 
 django-oauth-toolkit looks parameters up in the database without Django
 forms (whose fields reject NUL), and Postgres refuses text containing NUL
-(``DataError``), so ``client_id=abc%00`` crashed the token, revoke, authorize
-and registration views with a 500 on production (seen 2026-12-15 from a
-scanner). ``views.gated`` now refuses such requests before the library sees
-them. Runs on SQLite and, in CI's postgres job, on Postgres too.
+(``DataError``), so the token, revoke, authorize and registration views would
+answer with a 500. ``views.gated`` refuses such requests before the library
+sees them. Runs on SQLite and, in CI's postgres job, on Postgres too.
 """
 
 import json
