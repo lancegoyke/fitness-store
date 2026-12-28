@@ -67,11 +67,11 @@
     {% for program in programs %}
       products.push({
         item_id: '{{ program.id }}',
-        item_name: '{{ program.name }}',
+        item_name: '{{ program.name|escapejs }}',
         index: {{ forloop.counter }},
         item_list_name: 'Store',
         item_list_id: 'store',
-        item_brand: '{{ program.author }}',
+        item_brand: '{{ program.author|escapejs }}',
         item_category: 'programs',
         price: {{ program.price }},
         currency: 'USD',
@@ -81,11 +81,11 @@
     {% for book in books %}
       products.push({
         item_id: '{{ book.id }}',
-        item_name: '{{ book.name }}',
+        item_name: '{{ book.name|escapejs }}',
         index: {{ forloop.counter }},
         item_list_name: 'Store',
         item_list_id: 'store',
-        item_brand: '{{ book.author }}',
+        item_brand: '{{ book.author|escapejs }}',
         item_category: 'books',
         price: {{ book.price }},
         currency: 'USD',

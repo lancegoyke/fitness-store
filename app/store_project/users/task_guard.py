@@ -1,10 +1,9 @@
 """Only let django_q run this project's own code.
 
-On 2026-12-15 an attacker with a superuser login created ``django_q.Schedule``
-rows in the admin whose ``func`` was ``subprocess.getoutput``; the ``qcluster``
-worker ran them, which gave a shell on the server. A schedule's ``func`` and
-``hook`` are dotted paths the worker imports and calls with admin-supplied
-arguments, so any importable callable is reachable.
+A schedule's ``func`` and ``hook`` are dotted paths that the ``qcluster`` worker
+imports and calls, with arguments that can be typed into the admin. A superuser
+sign-in must not be enough to run arbitrary functions, so the worker accepts
+only named ones.
 
 This module allows only the functions listed in :data:`ALLOWED_TASKS`, matched
 exactly, enforced in three places:

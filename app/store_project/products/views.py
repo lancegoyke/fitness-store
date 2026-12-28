@@ -1,7 +1,8 @@
 from django.views.generic.base import TemplateView
 from django.views.generic.detail import DetailView
 from django.views.generic.list import ListView
-from markdownx.utils import markdownify
+
+from store_project.rendering import render_markdown
 
 from .models import Book
 from .models import Program
@@ -47,7 +48,7 @@ class ProgramDetailView(DetailView):
 
     def get_context_data(self, **kwargs):
         context = super(ProgramDetailView, self).get_context_data(**kwargs)
-        context["content"] = markdownify(self.object.page_content)
+        context["content"] = render_markdown(self.object.page_content)
         return context
 
 
@@ -70,5 +71,5 @@ class BookDetailView(DetailView):
 
     def get_context_data(self, **kwargs):
         context = super(BookDetailView, self).get_context_data(**kwargs)
-        context["content"] = markdownify(self.object.page_content)
+        context["content"] = render_markdown(self.object.page_content)
         return context

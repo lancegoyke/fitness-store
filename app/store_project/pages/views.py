@@ -6,7 +6,6 @@ from django.shortcuts import render
 from django.views.decorators.http import require_GET
 from django.views.generic.base import TemplateView
 from django.views.generic.detail import DetailView
-from markdownx.utils import markdownify
 
 from store_project.notifications.emails import send_contact_emails
 from store_project.pages import turnstile
@@ -14,6 +13,7 @@ from store_project.pages.forms import ContactForm
 from store_project.pages.models import Page
 from store_project.ratelimit import address_over_limit
 from store_project.ratelimit import client_ip
+from store_project.rendering import render_markdown
 
 # Where to send someone whose message could not go through the form.
 EMAIL_FALLBACK = "email me directly: lance [at] lancegoyke [dot] com"
@@ -46,7 +46,7 @@ class SinglePageView(DetailView):
 
     def get_context_data(self, **kwargs):
         context = super(SinglePageView, self).get_context_data(**kwargs)
-        context["content"] = markdownify(self.object.content)
+        context["content"] = render_markdown(self.object.content)
         return context
 
 

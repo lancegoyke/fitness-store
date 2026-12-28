@@ -7,6 +7,8 @@ from django.urls import reverse
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
 
+from store_project.rendering import render_lines
+
 
 class ChallengeTag(models.Model):
     """Tags for categorizing challenges."""
@@ -145,6 +147,10 @@ class Challenge(models.Model):
     def __str__(self):
         """Unicode representation of Challenge."""
         return self.name
+
+    @property
+    def description_html(self):
+        return render_lines(self.description)
 
     def get_absolute_url(self):
         return reverse("challenges:challenge_detail", kwargs={"slug": self.slug})

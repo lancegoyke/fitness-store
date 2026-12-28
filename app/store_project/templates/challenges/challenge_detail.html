@@ -45,9 +45,7 @@
         <div class="box challenge-description">
           <div class="stack">
             <div>
-              {% for line in challenge.description.splitlines %}
-                <p>{{ line|safe }}</p>
-              {% endfor %}
+              {{ challenge.description_html }}
             </div>
 
             <div class="cluster categories">

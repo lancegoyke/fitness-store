@@ -9,12 +9,11 @@ class LoginAttemptAdmin(admin.ModelAdmin):
     list_display = (
         "username",
         "get_ip_address",
-        "get_session_key",
         "timestamp",
         "get_path",
     )
     list_filter = ("timestamp",)
-    readonly_fields = ("path", "username", "ip_address", "session_key", "user_agent")
+    readonly_fields = ("path", "username", "ip_address", "user_agent")
     search_fields = ("username", "ip_address", "user_agent", "path")
 
     def get_actions(self, request):
@@ -22,12 +21,6 @@ class LoginAttemptAdmin(admin.ModelAdmin):
         if "delete_selected" in actions:
             del actions["delete_selected"]
         return actions
-
-    @admin.display(description=_("Session"))
-    def get_session_key(self, instance):
-        return '<a href="?session_key=%(key)s">%(key)s</a>' % {
-            "key": instance.session_key
-        }
 
     @admin.display(description=_("IP Address"))
     def get_ip_address(self, instance):

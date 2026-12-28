@@ -48,7 +48,6 @@ class AdminHoneypot(generic.FormView):
     def form_invalid(self, form):
         instance = LoginAttempt.objects.create(
             username=self.request.POST.get("username"),
-            session_key=self.request.session.session_key,
             ip_address=client_ip(self.request),
             user_agent=self.request.headers.get("user-agent"),
             path=self.request.get_full_path(),

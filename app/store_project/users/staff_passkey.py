@@ -1,7 +1,7 @@
 """Passkey-only access for staff and superusers.
 
-Incident 2026-12-16: the Django admin's own password form bypassed allauth's
-rate limiting and was used to take over the superuser. Now any ``is_staff`` /
+A password alone must not be enough to reach the staff surfaces, and every
+sign-in must go through allauth, which rate limits it. So any ``is_staff`` /
 ``is_superuser`` user may only use staff surfaces (everything under
 ``/backside/`` plus the superuser-gated Meso dashboards) when the *current
 session* was authenticated with a WebAuthn credential: either a passwordless
