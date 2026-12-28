@@ -1,7 +1,7 @@
 {% extends "account/base_auth_card.html" %}
 
 {% load i18n %}
-{% load static account socialaccount %}
+{% load static account socialaccount account_notices %}
 {% get_providers as socialaccount_providers %}
 
 {% block head_title %}{% trans "Login" %}{% endblock head_title %}
@@ -26,7 +26,10 @@
     {% if form.non_field_errors %}
       <div class="messages">
         {{ form.non_field_errors }}
+        {% new_password_notice %}
       </div>
+    {% else %}
+      {% new_password_notice %}
     {% endif %}
 
     <div class="stack">

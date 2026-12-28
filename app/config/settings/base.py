@@ -273,6 +273,13 @@ MFA_SUPPORTED_TYPES = ["webauthn", "recovery_codes"]
 MFA_PASSKEY_LOGIN_ENABLED = True
 MFA_FORMS = {"add_webauthn": "store_project.users.mfa_forms.AddPasskeyForm"}
 STAFF_REQUIRE_PASSKEY = True
+# Sign-in pages say that passwords were reset and link to "Forgot password".
+# Set NEW_PASSWORD_NOTICE=false in the environment to remove it.
+NEW_PASSWORD_NOTICE = os.environ.get("NEW_PASSWORD_NOTICE", "true").lower() in (
+    "1",
+    "true",
+    "yes",
+)
 ACCOUNT_RATE_LIMITS = {"login_failed": "9/10m/ip,5/5m/key"}
 SOCIALACCOUNT_QUERY_EMAIL = True
 SOCIALACCOUNT_EMAIL_REQUIRED = True
