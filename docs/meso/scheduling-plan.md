@@ -44,15 +44,21 @@ un-versioned approach we're moving away from).
   reversible, depending on `("django_q", "__latest__")`. Versioned + deploys with
   the code; a coach can still pause/retime in admin afterward.
 - **`qcluster` service** (`docker-compose.production.yml`): same image as `web`,
-  run as `python manage.py qcluster`; waits on `web` being healthy so migrations
-  are applied first; 256 MB limit. Locally: `just qcluster`.
+  run as `python manage.py run_qcluster` (django-q2's `qcluster` plus a
+  `gc.freeze()` before it forks); waits on `web` being healthy so migrations
+  are applied first; 512 MB limit. Locally: `just qcluster`.
 
 ## Operating notes
 
-- The box's committed memory grows by the qcluster limit (256 MB). Confirm
+- The box's committed memory grows by the qcluster limit (512 MB). Confirm
   headroom; tune `workers` / the limit if needed.
+- The cluster is five processes sharing ~165 MB of start-up memory. Start it with
+  `run_qcluster`, not `qcluster`: without the freeze, garbage collection gives
+  each process its own copy over a few hours (~590 MB in total, against ~260 MB).
+- The worker process is replaced after 50 tasks, or after a task that takes it
+  past 300 MB (`recycle` and `max_rss` in `Q_CLUSTER`).
 - The entrypoint only migrates/collectstatic for the `gunicorn` command, so the
-  `qcluster` command passes straight through without re-running them.
+  `run_qcluster` command passes straight through without re-running them.
 
 ## Done after this plan
 

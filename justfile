@@ -10,7 +10,7 @@ docker-dev:
 
 # Run the django-q2 cluster (executes scheduled tasks, e.g. the invite sweeps)
 qcluster:
-    uv run python app/manage.py qcluster
+    uv run python app/manage.py run_qcluster
 
 # Django management commands
 manage *args:

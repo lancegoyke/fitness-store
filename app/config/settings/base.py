@@ -638,5 +638,10 @@ Q_CLUSTER = {
     "catch_up": False,  # after downtime, don't fire every missed run at once
     "poll": 4,  # ORM broker poll interval (s) — easy on the DB
     "save_limit": 250,  # cap retained successful-task rows
+    "recycle": 50,  # fresh worker process about once a day (~50 tasks/day)
+    # Replace the worker after a task that took it past 300 MB (value is in KB).
+    # Must stay well above the ~180 MB every worker inherits at fork, or it
+    # would be replaced after every task.
+    "max_rss": 300 * 1024,
     "label": "Scheduled tasks",
 }
