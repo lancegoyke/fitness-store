@@ -4,6 +4,8 @@ from unittest import mock
 
 import pytest
 from allauth.account.models import EmailAddress
+from allauth.socialaccount.forms import SignupForm as SocialSignupForm
+from allauth.socialaccount.internal.flows.login import complete_login
 from allauth.socialaccount.models import SocialAccount
 from allauth.socialaccount.models import SocialLogin
 from allauth.socialaccount.providers.base.constants import AuthProcess
@@ -21,8 +23,11 @@ from store_project.challenges.models import Challenge
 from store_project.meso import sandbox
 from store_project.meso.demo_accounts import NEEDS_ACCOUNT
 from store_project.meso.demo_accounts import OPEN_ACCOUNT_VIEWS
+from store_project.meso.models import CoachSubscription
+from store_project.meso.models import PushSubscription
 from store_project.meso.models import SandboxSession
 from store_project.products.factories import ProgramFactory
+from store_project.users.adapters import RESERVED_ADDRESS
 from store_project.users.factories import UserFactory
 from store_project.users.models import User
 
@@ -71,13 +76,18 @@ def real_client():
         "python-requests/2.32",
         "curl/8.7.1",
         CHROME.replace("Chrome/", "HeadlessChrome/"),
+        CHROME + " ExampleBot/1.0",
+        "Examplebot-Link 1.0 (+https://example.com/robots)",
+        "Mozilla/5.0 (compatible; Bytespider; spider-feedback@example.com)",
     ],
 )
 def test_a_client_that_says_it_is_automated_gets_the_landing_page(client, agent):
     response = client.get(ENTER, headers={"user-agent": agent}, follow=True)
 
-    assert response.redirect_chain == [(reverse("meso:roster"), 302)]
-    assert response.status_code == 200
+    assert response.redirect_chain == [
+        (reverse("meso:roster") + "?demo=automated", 302)
+    ]
+    assert "Start the demo anyway" in response.content.decode()
     assert not response.wsgi_request.user.is_authenticated
     assert not User.objects.exists()
 
@@ -89,10 +99,16 @@ def test_a_client_that_says_it_is_automated_gets_the_landing_page(client, agent)
         "",
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 "
         "(KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
-        # In-app browsers, and a phone whose name ends in "bot".
+        # In-app browsers, and phones with "bot" or "spider" in the name.
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 "
         "(KHTML, like Gecko) Mobile/15E148 [FBAN/FBIOS;FBAV/500.0]",
         "Mozilla/5.0 (Linux; Android 13; CUBOT_X70) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36",
+        "Mozilla/5.0 (Linux; Android 13; CUBOT) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36",
+        "Mozilla/5.0 (Linux; Android 13; ROBOT Spider 5 Build/TP1A) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+        "Mozilla/5.0 (Linux; Android 13; Talbott X1) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36",
     ],
 )
@@ -116,11 +132,113 @@ def test_a_prefetch_or_embedded_request_starts_nothing(client, headers):
     response = client.get(ENTER, headers=headers)
     assert response.status_code == 403
     assert response["X-Robots-Tag"] == "noindex"
+    assert response["Cache-Control"] == "no-store"
     assert not User.objects.exists()
 
     # The real click that follows is unaffected.
     client.get(ENTER, headers={"sec-fetch-mode": "navigate"})
     assert SandboxSession.objects.count() == 1
+
+
+def test_a_person_taken_for_a_robot_can_still_start():
+    client = Client(
+        enforce_csrf_checks=True, headers={"user-agent": "ExampleBrowserBot/1.0"}
+    )
+    client.get(ENTER, follow=True)
+    assert client.post(ENTER).status_code == 403  # needs the page's own form
+    assert not User.objects.exists()
+
+    token = client.cookies["csrftoken"].value
+    response = client.post(ENTER, {"csrfmiddlewaretoken": token}, follow=True)
+
+    assert response.status_code == 200
+    assert SandboxSession.objects.count() == 1
+    assert "Start the demo anyway" not in response.content.decode()
+
+
+def _press_start_anyway():
+    return Client(headers={"user-agent": "ExampleBot/1.0"}).post(ENTER, follow=True)
+
+
+def test_starting_anyway_still_counts_against_the_address(settings):
+    settings.MESO_SANDBOX_PER_IP_PER_HOUR = 2
+    for _ in range(2):
+        _press_start_anyway()
+    response = _press_start_anyway()
+
+    assert SandboxSession.objects.count() == 2
+    assert "demo is busy" in response.content.decode()
+
+
+def test_starting_anyway_still_respects_the_total(settings):
+    settings.MESO_SANDBOX_MAX_CONCURRENT = 1
+    _press_start_anyway()
+    response = _press_start_anyway()
+
+    assert SandboxSession.objects.count() == 1
+    assert "demo is busy" in response.content.decode()
+
+
+def test_only_the_marked_landing_page_is_noindex(client):
+    url = reverse("meso:roster")
+    assert client.get(f"{url}?demo=automated")["X-Robots-Tag"] == "noindex"
+    assert "X-Robots-Tag" not in client.get(url)
+
+
+ANDROID = (
+    "Mozilla/5.0 (Linux; Android 13; %s) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36"
+)
+
+
+@pytest.mark.parametrize(
+    ("agent", "automated"),
+    [
+        ("Mozilla/5.0 (compatible; Googlebot/2.1; +http://google.com/bot.html)", True),
+        (
+            "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; "
+            "bingbot/2.0) Chrome/140.0.0.0 Safari/537.36",
+            True,
+        ),
+        ("Mozilla/5.0 (compatible; YandexBot/3.0)", True),
+        ("Mozilla/5.0 (compatible; Baiduspider/2.0)", True),
+        ("Mozilla/5.0 (compatible; AhrefsBot/7.0)", True),
+        ("Mozilla/5.0 (compatible; SemrushBot/7~bl)", True),
+        ("Mozilla/5.0 (compatible; MJ12bot/v1.4.8)", True),
+        ("Mozilla/5.0 (compatible; DotBot/1.2)", True),
+        ("Mozilla/5.0 (compatible; Yahoo! Slurp)", True),
+        ("Mozilla/5.0 AppleWebKit/537.36 (compatible; GPTBot/1.2)", True),
+        ("Mozilla/5.0 AppleWebKit/537.36 (compatible; ClaudeBot/1.0)", True),
+        ("CCBot/2.0 (https://commoncrawl.org/faq/)", True),
+        ("Googlebot-Image/1.0", True),
+        ("Twitterbot/1.0", True),
+        ("TelegramBot (like TwitterBot)", True),
+        ("Slackbot-LinkExpanding 1.0", True),
+        ("Mozilla/5.0 (compatible; Discordbot/2.0)", True),
+        ("LinkedInBot/1.0 (compatible; Mozilla/5.0)", True),
+        (ANDROID % "Pixel 5" + " (compatible; Googlebot/2.1)", True),
+        (ANDROID % "K" + " Applebot/0.1", True),
+        ("meta-externalagent/1.1", True),
+        (CHROME, False),
+        (CHROME + " Edg/140.0.0.0", False),
+        ("Mozilla/5.0 (Windows NT 10.0; rv:140.0) Gecko/20100101 Firefox/140.0", False),
+        ("Mozilla/5.0 (compatible; MSIE 10.0; Windows NT 6.2)", False),
+        (ANDROID % "SM-S931B", False),
+        (ANDROID % "Pixel 9 Build/AP3A", False),
+        (ANDROID % "CUBOT", False),
+        (ANDROID % "CUBOT X70 Build/TP1A", False),
+        (ANDROID % "TALBOT/1", False),
+        (ANDROID % "TALBOT/1 Build/TP1A; wv", False),
+    ],
+)
+def test_which_agents_count_as_automated(rf, agent, automated):
+    request = rf.get(ENTER, headers={"user-agent": agent})
+    assert sandbox.is_automated(request) is automated
+
+
+def test_the_landing_page_normally_says_nothing_about_robots(client):
+    page = client.get(reverse("meso:roster")).content.decode()
+    assert "Start the demo anyway" not in page
 
 
 @pytest.mark.parametrize("dest", ["document", "empty"])
@@ -279,8 +397,6 @@ def _social_callback(rf, user, process):
         account=SocialAccount(provider="google", uid="1"),
     )
     login.state = {"process": process}
-    from allauth.socialaccount.internal.flows.login import complete_login
-
     with (
         mock.patch("store_project.users.google_link.handle_existing_account"),
         mock.patch("allauth.socialaccount.internal.flows.login.connect") as connect,
@@ -329,7 +445,189 @@ def test_a_demo_cannot_post_a_public_score(client, demo_user, real_client):
     score = {"time_score": "00:05:00", "notes": ""}
 
     assert client.get(url).status_code == 200
-    assert client.post(url, score).status_code == 403
+    assert client.post(url, score).url == reverse("meso:roster")
     assert not challenge.records.exists()
 
-    assert real_client.post(url, score).status_code != 403
+    real_client.post(url, score)
+    assert challenge.records.count() == 1
+
+
+def test_a_demo_cannot_ask_for_a_password_reset(client, demo_user, mailoutbox):
+    url = reverse("account_reset_password")
+    assert client.post(url, {"email": demo_user.email}).url == reverse("meso:roster")
+    assert mailoutbox == []
+
+
+def _refused_address(response):
+    assert response.status_code == 200
+    assert RESERVED_ADDRESS in response.context["form"].errors["email"]
+    return True
+
+
+def test_nobody_can_have_a_reset_mailed_to_a_demo_address(demo_user, mailoutbox):
+    athlete = User.objects.get(name__startswith="Maya")
+    for email in (demo_user.email, athlete.email, "nobody@sandbox.invalid"):
+        response = Client().post(reverse("account_reset_password"), {"email": email})
+        assert _refused_address(response)
+    assert mailoutbox == []
+
+
+def test_nobody_can_sign_up_with_a_demo_address(client, mailoutbox):
+    with mock.patch(
+        "store_project.users.signup.turnstile.verify",
+        return_value=mock.Mock(success=True),
+    ):
+        response = client.post(
+            reverse("account_signup"),
+            {"email": "person@sandbox.invalid", "password1": PASSWORD, "name": "P"},
+        )
+    assert _refused_address(response)
+    assert not User.objects.exists()
+    assert mailoutbox == []
+
+
+@pytest.mark.parametrize(
+    "email",
+    ["me@sandbox.invalid", "ME@Sandbox.Invalid", "maya@abc123.demo.invalid"],
+)
+def test_a_real_account_cannot_switch_to_a_demo_address(client, mailoutbox, email):
+    user = UserFactory()
+    client.force_login(user)
+    before = user.email
+
+    response = client.post(reverse("account_email"), {"action_add": "", "email": email})
+
+    assert _refused_address(response)
+    assert not EmailAddress.objects.filter(email__iexact=email).exists()
+    assert mailoutbox == []
+    user.refresh_from_db()
+    assert user.email == before
+    assert not sandbox.is_sandbox(user)
+
+
+def test_a_real_account_can_still_add_an_ordinary_address(real_client, mailoutbox):
+    real_client.post(
+        reverse("account_email"), {"action_add": "", "email": "new@example.com"}
+    )
+    assert EmailAddress.objects.filter(email="new@example.com").exists()
+    assert len(mailoutbox) == 1
+
+
+def test_profile_edits_do_not_take_an_address(client):
+    user = UserFactory()
+    client.force_login(user)
+    for name in ("users:update", "meso:settings"):
+        client.post(reverse(name), {"name": "New", "email": "me@sandbox.invalid"})
+    before = user.email
+    user.refresh_from_db()
+    assert user.email == before
+
+
+def test_the_google_sign_up_form_refuses_a_demo_address():
+    login = SocialLogin(user=User(), account=SocialAccount(provider="google", uid="1"))
+    form = SocialSignupForm(
+        {"email": "me@sandbox.invalid", "name": ""}, sociallogin=login
+    )
+    assert not form.is_valid()
+    assert RESERVED_ADDRESS in form.errors["email"]
+
+
+def test_a_demo_cannot_use_a_google_token(client, demo_user):
+    with mock.patch(
+        "allauth.socialaccount.providers.google.views.LoginByTokenView.post"
+    ) as post:
+        response = client.post(reverse("google_login_by_token"), {"credential": "x"})
+    assert response.url == reverse("meso:roster")
+    assert not post.called
+
+
+def test_a_demo_cannot_store_a_push_subscription(client, demo_user, settings):
+    settings.MESO_VAPID_PUBLIC_KEY = "public"
+    settings.MESO_VAPID_PRIVATE_KEY = "private"
+    body = {
+        "endpoint": "https://fcm.googleapis.com/fcm/send/x",
+        "keys": {"p256dh": "p", "auth": "a"},
+    }
+    url = reverse("meso:push_subscribe")
+
+    response = client.post(url, body, content_type="application/json")
+
+    assert response.status_code == 403
+    assert response.json() == {"error": NEEDS_ACCOUNT}
+    assert not PushSubscription.objects.exists()
+    page = client.get(reverse("meso:athlete_home")).content.decode()
+    assert 'data-push-enabled="0"' in page
+    assert "meso-vapid-key" not in page
+
+
+def test_a_real_account_can_store_a_push_subscription(real_client):
+    body = {
+        "endpoint": "https://fcm.googleapis.com/fcm/send/x",
+        "keys": {"p256dh": "p", "auth": "a"},
+    }
+    real_client.post(
+        reverse("meso:push_subscribe"), body, content_type="application/json"
+    )
+    assert PushSubscription.objects.count() == 1
+
+
+@pytest.fixture
+def connector(settings):
+    settings.MESO_MCP_ENABLED = True
+    settings.MESO_MCP_ALLOWED_EMAILS = ["*"]
+
+
+def test_a_demo_cannot_use_the_connector_pages(client, demo_user, connector):
+    assert client.get(reverse("oauth2_provider:authorize")).status_code == 403
+    assert client.post(reverse("oauth2_provider:authorize")).status_code == 403
+    apps = reverse("meso_connector:connected_apps")
+    assert client.get(apps).url == reverse("meso:roster")
+    revoke = reverse("meso_connector:connected_app_revoke", args=["x"])
+    assert client.post(revoke).url == reverse("meso:roster")
+    assert apps not in client.get(reverse("meso:settings")).content.decode()
+
+
+def test_a_real_account_can_use_the_connector_pages(real_client, connector):
+    assert real_client.get(reverse("meso_connector:connected_apps")).status_code == 200
+    page = real_client.get(reverse("oauth2_provider:authorize"))
+    assert "not enabled for your account" not in page.content.decode().lower()
+
+
+def test_connector_pages_stay_not_found_while_it_is_off(client, demo_user, settings):
+    settings.MESO_MCP_ENABLED = False
+    assert client.get(reverse("meso_connector:connected_apps")).status_code == 404
+
+
+def test_a_demo_visitor_can_use_the_contact_form(client, demo_user):
+    url = reverse("pages:contact")
+    assert client.get(url).status_code == 200
+    with (
+        mock.patch(
+            "store_project.pages.views.turnstile.verify",
+            return_value=mock.Mock(success=True),
+        ),
+        mock.patch("store_project.pages.views.send_contact_emails") as send,
+    ):
+        response = client.post(
+            url,
+            {"subject": "Hi", "message": "A question", "user_email": "p@example.com"},
+        )
+    assert response.status_code == 200
+    assert send.called
+
+
+def test_a_demo_cannot_start_a_trial_by_becoming_a_coach_again(client, demo_user):
+    client.post(reverse("meso:start_coaching"), {"plan": "trial"})
+    assert not CoachSubscription.objects.exists()
+
+
+def test_a_demo_can_still_search_exercises(client, demo_user):
+    assert client.post(reverse("exercises:search")).status_code == 200
+
+
+def test_a_session_that_outlives_its_marker_row_is_still_a_demo(client, demo_user):
+    SandboxSession.objects.all().delete()
+
+    assert sandbox.is_sandbox(demo_user)
+    assert client.get(reverse("account_email")).url == reverse("meso:roster")
+    assert client.get(reverse("meso:roster")).context["is_sandbox"]

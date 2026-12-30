@@ -13,11 +13,15 @@ from allauth.account.adapter import DefaultAccountAdapter
 from allauth.core.exceptions import ImmediateHttpResponse
 from allauth.socialaccount.adapter import DefaultSocialAccountAdapter
 from allauth.socialaccount.providers.base.constants import AuthProcess
+from django.core.exceptions import ValidationError
 from django.urls import reverse
+from django.utils.translation import gettext_lazy as _
 
 from store_project.meso.names import clean_name
 from store_project.notifications.emails import tag_kind
 from store_project.notifications.models import EmailKind
+
+RESERVED_ADDRESS = _("That address can't receive email. Please use your own address.")
 
 # Keyed by the *last path segment* of allauth's own ``template_prefix``
 # (e.g. ``"account/email/password_reset_key"`` -> ``"password_reset_key"``),
@@ -61,6 +65,20 @@ class AccountAdapter(DefaultAccountAdapter):
         message = super().render_mail(template_prefix, email, context, headers)
         tag_kind(message, kind_for_template_prefix(template_prefix))
         return message
+
+    def clean_email(self, email):
+        """Refuse the demo's reserved addresses wherever allauth takes one.
+
+        Every allauth form that accepts an address calls this, and so does
+        Google sign-in (``google_link``). An account with a reserved address
+        would be treated as a demo.
+        """
+        from store_project.meso.sandbox import is_reserved_address
+
+        email = super().clean_email(email)
+        if is_reserved_address(email):
+            raise ValidationError(RESERVED_ADDRESS)
+        return email
 
     def login(self, request, user):
         from store_project.users.google_link import SESSION_KEY

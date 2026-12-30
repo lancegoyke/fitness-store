@@ -25,14 +25,20 @@ Phase 3 (carry-over at signup, S6) remains deferred.
   + `Disallow: /meso/demo/` in `robots.txt` (a GET that mints DB rows must not
   be crawled).
 - What starts a demo: only a page visit by a browser. Clients that name
-  themselves as crawlers or scripts get the landing page; prefetches and embedded
+  themselves as crawlers or scripts get the landing page, with a note and a button
+  (a POST) for a person whose browser is mistaken for one; prefetches and embedded
   requests (image, frame, script) get a 403. Links to the demo are `nofollow`.
 - Lifetime: a new demo gets `MESO_SANDBOX_UNOPENED_TTL_HOURS=2`. The page it opens
   on posts to `meso:demo_opened`, which raises it to the full
   `MESO_SANDBOX_TTL_HOURS`; without JavaScript, the next page load does.
-- A demo account is not a sign-up (`meso/demo_accounts.py`): it can't reach the
-  `/accounts/` settings pages, connect a Google login, start a store checkout or
-  post a challenge score. New `/accounts/` pages are refused unless listed there.
+- A demo account is not a sign-up (`meso/demo_accounts.py`). Outside `/meso/` a
+  demo session can change nothing unless the view is on a short list there, and
+  `/accounts/` pages are refused for reading too. Inside `/meso/`,
+  `tests/test_demo_decisions.py` lists every view that accepts a POST and fails
+  when a new one has no decision.
+- A demo is recognised by its reserved address or its `SandboxSession`. Nobody can
+  sign up with, switch to or ask for a password reset at a reserved address; only
+  the admin's user form can set one.
 - The admin's user list hides demo accounts unless its "demo accounts" filter is
   switched to Show, where they are marked.
 

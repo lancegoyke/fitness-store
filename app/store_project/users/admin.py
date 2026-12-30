@@ -1,4 +1,5 @@
 from django.contrib import admin
+from django.contrib.admin.views.main import ChangeList
 from django.contrib.auth import admin as auth_admin
 from django.contrib.auth import get_user_model
 from django.db.models import BooleanField
@@ -23,13 +24,18 @@ class DemoAccountFilter(admin.SimpleListFilter):
     def lookups(self, request, model_admin):
         return [("all", _("Show")), ("only", _("Only demo accounts"))]
 
+    def value(self):
+        # Anything else in the address means the default.
+        value = super().value()
+        return value if value in ("all", "only") else None
+
     def choices(self, changelist):
         hidden, *rest = super().choices(changelist)
         yield {**hidden, "display": _("Hide")}
         yield from rest
 
     def queryset(self, request, queryset):
-        if self.value() not in ("all", "only"):
+        if self.value() is None:
             return queryset.exclude(demo_account_q())
         if self.value() == "only":
             queryset = queryset.filter(demo_account_q())
@@ -38,6 +44,27 @@ class DemoAccountFilter(admin.SimpleListFilter):
                 demo_account_q(), output_field=BooleanField()
             )
         )
+
+
+class UserChangeList(ChangeList):
+    """Counts hidden demo accounts out of the total as well as out of the list."""
+
+    def get_queryset(self, request, exclude_parameters=None):
+        queryset = super().get_queryset(request, exclude_parameters)
+        self.hides_demos = any(
+            isinstance(spec, DemoAccountFilter) and spec.value() is None
+            for spec in self.filter_specs
+        )
+        return queryset
+
+    def get_results(self, request):
+        everyone = self.root_queryset
+        if self.hides_demos:
+            self.root_queryset = everyone.exclude(demo_account_q())
+        try:
+            super().get_results(request)
+        finally:
+            self.root_queryset = everyone
 
 
 @admin.register(User)
@@ -99,6 +126,9 @@ class UserAdmin(SuperuserOnlyMixin, CascadeLockDeleteMixin, auth_admin.UserAdmin
     ]
     list_filter = (DemoAccountFilter, *auth_admin.UserAdmin.list_filter)
     search_fields = ["email", "name"]
+
+    def get_changelist(self, request, **kwargs):
+        return UserChangeList
 
     @admin.display(description=_("Demo"))
     def demo(self, obj):

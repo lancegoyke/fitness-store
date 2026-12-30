@@ -96,3 +96,41 @@ def test_demo_accounts_can_still_be_opened_and_deleted(client, owner, demo_coach
     )
     assert response.status_code == 302
     assert set(User.objects.values_list("pk", flat=True)) == {owner.pk}
+
+
+def _total(client, **params):
+    return _listed(client, **params)[0].context["cl"].full_result_count
+
+
+def test_the_total_leaves_hidden_accounts_out(client, owner, real, demo_coach):
+    response, listed = _listed(client)
+    assert response.context["cl"].result_count == len(listed) == 2
+    assert _total(client) == 2
+    assert _total(client, q="Real") == 2
+    assert "2 total" in _listed(client, q="Real")[0].content.decode()
+    assert _total(client, demo="all") == 8
+
+
+def test_an_unknown_choice_means_the_default(client, owner, real, demo_coach):
+    response, listed = _listed(client, demo="nonsense")
+    assert listed == {owner.pk, real.pk}
+    changelist = response.context["cl"]
+    assert changelist.full_result_count == 2
+    choices = list(changelist.filter_specs[0].choices(changelist))
+    assert [bool(choice["selected"]) for choice in choices] == [True, False, False]
+
+
+def test_the_admin_can_set_a_demo_address_and_is_told_what_it_does(client, real):
+    change = reverse("admin:users_user_change", args=[real.pk])
+    page = client.get(change)
+    assert "makes this a demo account" in page.content.decode()
+    form = page.context["adminform"].form
+    data = {k: v for k, v in form.initial.items() if v not in (None, [])}
+    data |= {
+        "email": "someone@sandbox.invalid",
+        "date_joined_0": "2026-01-01",
+        "date_joined_1": "00:00:00",
+    }
+    assert client.post(change, data).status_code == 302
+    real.refresh_from_db()
+    assert sandbox.is_sandbox(real)
