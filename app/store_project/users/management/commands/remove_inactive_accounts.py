@@ -72,6 +72,7 @@ SUMMARY_MESSAGE = "Inactive accounts removed by remove_inactive_accounts."
 REASONS = {
     "unknown": "not found",
     "staff": "staff or superuser",
+    "deactivated": "deactivated",
     "reserved_address": "address ends in .invalid",
     "usable_password": "has a usable password",
     "verified": "has a verified email address",
@@ -103,11 +104,17 @@ def snapshot_of(user):
 def user_relations():
     """Every (model, field name) that points at the user model, M2M included.
 
-    Reverse relations come from ``User._meta.related_objects``; the user's own
+    Reverse relations come from ``User._meta.get_fields(include_hidden=True)``,
+    so a relation declared with ``related_name="+"`` counts too. The user's own
     many-to-many fields are read through their join tables.
     """
     relations = []
-    for rel in User._meta.related_objects:
+    reverse = [
+        f
+        for f in User._meta.get_fields(include_hidden=True)
+        if f.auto_created and not f.concrete and f.is_relation
+    ]
+    for rel in reverse:
         if rel.many_to_many:
             through = rel.through
             field = next(
@@ -121,7 +128,7 @@ def user_relations():
     for field in User._meta.many_to_many:
         through = getattr(User, field.name).through
         relations.append((through, "user"))
-    return relations
+    return list(dict.fromkeys(relations))
 
 
 def label(model, field_name):
@@ -166,10 +173,26 @@ class Command(BaseCommand):
         if apply and not options["export"]:
             raise CommandError("--apply needs --export.")
 
+        export = options["export"]
+        if export and os.path.lexists(export):
+            raise CommandError(
+                f"{export} already exists. Choose a new --export path; an earlier"
+                " export may be the only copy of removed rows."
+            )
+
         ids = self.read_ids(options["ids"])
         snapshot = self.read_snapshot(options["snapshot"])
-        with transaction.atomic():
-            self.run(ids, snapshot, options)
+        self.export_written = False
+        try:
+            with transaction.atomic():
+                self.run(ids, snapshot, options)
+        except BaseException:
+            if self.export_written:
+                self.stderr.write(
+                    f"The run failed and was rolled back. {export} describes rows"
+                    " that were NOT removed."
+                )
+            raise
 
     def read_ids(self, path):
         ids, invalid = [], 0
@@ -247,7 +270,9 @@ class Command(BaseCommand):
         self.check_collector(removable)
         if options["export"]:
             written = self.export(pks, options["export"])
-            self.stdout.write(f"Exported {written} rows to {options['export']}")
+            self.export_written = True
+            note = "" if apply else " (dry-run export: nothing was removed)"
+            self.stdout.write(f"Exported {written} rows to {options['export']}{note}")
 
         if not apply:
             self.stdout.write("Dry run. Nothing changed. Use --apply to act.")
@@ -264,6 +289,8 @@ class Command(BaseCommand):
 
     def account_reasons(self, user, verified, snapshot, allow_name):
         found = set()
+        if not user.is_active:
+            found.add("deactivated")
         if user.is_staff or user.is_superuser:
             found.add("staff")
         if (user.email or "").lower().endswith(".invalid"):
@@ -364,11 +391,17 @@ class Command(BaseCommand):
         ]
         objects = [obj for qs in groups for obj in qs]
         data = serializers.serialize("json", objects, indent=1).encode()
-        # Holds email addresses: readable by the owner only.
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # Holds email addresses: readable by the owner only. Never overwrite:
+        # an earlier export may be the only copy of rows already removed.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(path, flags, 0o600)
+        except FileExistsError:
+            raise CommandError(f"{path} already exists. Nothing changed.") from None
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
-        os.chmod(path, 0o600)
+            fh.flush()
+            os.fsync(fh.fileno())
         return len(objects)
 
     def write_summary(self, count):

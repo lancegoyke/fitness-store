@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 import stat
+import uuid
 from datetime import date
 from datetime import timedelta
 from io import StringIO
@@ -32,6 +33,9 @@ from store_project.challenges.models import Record
 from store_project.meso.models import CoachProfile
 from store_project.notifications.models import SentEmail
 from store_project.users.factories import UserFactory
+from store_project.users.management.commands.remove_inactive_accounts import (
+    ALLOWED_RELATIONS,
+)
 from store_project.users.management.commands.remove_inactive_accounts import snapshot_of
 from store_project.users.management.commands.require_new_passwords import (
     HISTORY_MESSAGE,
@@ -84,7 +88,7 @@ def run(*args):
 
 
 def apply(ids, tmp_path, *extra, expect=100):
-    export = tmp_path / "export.json"
+    export = tmp_path / f"export-{uuid.uuid4().hex}.json"
     return run(
         "--ids",
         ids,
@@ -162,6 +166,7 @@ def test_a_line_that_is_not_an_id_stops_the_run(ids_file):
     [
         (lambda u: setattr(u, "is_staff", True), "staff or superuser"),
         (lambda u: setattr(u, "is_superuser", True), "staff or superuser"),
+        (lambda u: setattr(u, "is_active", False), "deactivated"),
         (
             lambda u: setattr(u, "email", "someone@demo.invalid"),
             "address ends in .invalid",
@@ -344,20 +349,45 @@ def test_apply_is_all_or_nothing(admin, ids_file, tmp_path, monkeypatch):
         "store_project.users.management.commands.remove_inactive_accounts.Command.write_summary",
         fail,
     )
+    err = StringIO()
+    export = tmp_path / "export.json"
     with pytest.raises(RuntimeError):
-        apply(ids_file(*users), tmp_path)
+        call_command(
+            "remove_inactive_accounts",
+            "--ids",
+            ids_file(*users),
+            "--expect",
+            "5",
+            "--export",
+            str(export),
+            "--apply",
+            stdout=StringIO(),
+            stderr=err,
+        )
     assert all(exists(u) for u in users)
+    assert "were NOT removed" in err.getvalue()
 
 
 @pytest.mark.django_db(transaction=True)
-def test_a_relation_added_later_protects_the_account(ids_file, tmp_path):
-    """A model the command has never heard of still makes the account ineligible."""
+@pytest.mark.parametrize("related_name", [None, "+"])
+def test_a_relation_added_later_protects_the_account(related_name, ids_file, tmp_path):
+    """A model the command has never heard of still makes the account ineligible.
 
-    class LaterNote(models.Model):
-        user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
-
-        class Meta:
-            app_label = "users"
+    That includes one whose reverse relation is hidden (``related_name="+"``).
+    """
+    LaterNote = type(
+        "LaterNote",
+        (models.Model,),
+        {
+            "__module__": __name__,
+            "user": models.ForeignKey(
+                settings.AUTH_USER_MODEL,
+                on_delete=models.CASCADE,
+                related_name=related_name,
+            ),
+            "Meta": type("Meta", (), {"app_label": "users"}),
+        },
+    )
 
     try:
         with connection.schema_editor() as editor:
@@ -382,3 +412,46 @@ def test_output_holds_no_addresses(admin, ids_file, tmp_path):
     out = apply(ids_file(user), tmp_path)
     assert user.email not in out
     assert "@" not in LogEntry.objects.get(action_flag=DELETION).change_message
+
+
+def test_an_existing_export_file_is_refused_and_left_alone(admin, ids_file, tmp_path):
+    user = inactive()
+    export = tmp_path / "export.json"
+    export.write_text("earlier export")
+    for extra in ([], ["--expect", "1", "--apply"]):
+        with pytest.raises(CommandError, match="already exists"):
+            run("--ids", ids_file(user), "--export", str(export), *extra)
+    assert export.read_text() == "earlier export"
+    assert exists(user)
+
+
+def test_a_symlink_export_path_is_refused(ids_file, tmp_path):
+    target = tmp_path / "target.json"
+    target.write_text("keep")
+    link = tmp_path / "link.json"
+    link.symlink_to(target)
+    with pytest.raises(CommandError, match="already exists"):
+        run("--ids", ids_file(inactive()), "--export", str(link))
+    assert target.read_text() == "keep"
+
+
+def test_a_dry_run_export_is_labelled(ids_file, tmp_path):
+    out = run("--ids", ids_file(inactive()), "--export", str(tmp_path / "d.json"))
+    assert "(dry-run export: nothing was removed)" in out
+
+
+def test_a_delete_reaching_an_unexpected_model_is_refused(
+    admin, ids_file, tmp_path, monkeypatch
+):
+    """If the relation walk ever lets a row through, the collector check stops it."""
+    module = "store_project.users.management.commands.remove_inactive_accounts"
+    monkeypatch.setattr(
+        f"{module}.ALLOWED_RELATIONS",
+        frozenset({("socialaccount.SocialAccount", "user")}) | ALLOWED_RELATIONS,
+    )
+    user = inactive()
+    SocialAccount.objects.create(user=user, provider="google", uid="2")
+    with pytest.raises(CommandError, match="would also reach: socialaccount"):
+        apply(ids_file(user), tmp_path)
+    assert exists(user)
+    assert SocialAccount.objects.filter(user=user).exists()
