@@ -267,8 +267,8 @@ ACCOUNT_LOGIN_METHODS = {"email"}
 ACCOUNT_SIGNUP_FIELDS = ["email*", "password1*"]
 ACCOUNT_SIGNUP_FORM_CLASS = "store_project.users.forms.SignupForm"
 # The email-and-password form only: Turnstile, disposable domains, and one
-# account per mailbox (store_project.users.signup). Google sign-up uses
-# allauth's social form, which this does not touch.
+# account per mailbox (store_project.users.signup). Google sign-up does not use
+# these forms; it applies the mailbox rule in store_project.users.google_link.
 # reset_password: also finds an account by the same mailbox when no account has
 # the exact address, so anyone the sign-up form refuses can still get in.
 ACCOUNT_FORMS = {
@@ -303,7 +303,16 @@ ACCOUNT_RATE_LIMITS = {
 SOCIALACCOUNT_QUERY_EMAIL = True
 SOCIALACCOUNT_EMAIL_REQUIRED = True
 SOCIALACCOUNT_STORE_TOKENS = False
-# Carries Google profile names into User.name when it is still empty.
+# "Sign in with Google" when an account has the address but no Google login. Off:
+# a page says so and offers a password reset. On: Google is linked and the person
+# signed in, but only where that is safe (store_project.users.google_link).
+# Use this, not allauth's SOCIALACCOUNT_EMAIL_AUTHENTICATION, which has none of
+# those checks and would also link staff accounts.
+GOOGLE_AUTO_LINK_EXISTING_ACCOUNTS = os.environ.get(
+    "GOOGLE_AUTO_LINK_EXISTING_ACCOUNTS", "false"
+).lower() in ("1", "true", "yes")
+# Carries Google profile names into User.name when it is still empty, and handles
+# Google logins whose address already has an account.
 SOCIALACCOUNT_ADAPTER = "store_project.users.adapters.SocialAccountAdapter"
 AUTHENTICATION_BACKENDS = [
     "django.contrib.auth.backends.ModelBackend",

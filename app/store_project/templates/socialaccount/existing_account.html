@@ -1,0 +1,41 @@
+{% extends "account/base_auth_card.html" %}
+
+{% load i18n %}
+
+{% block head_title %}{% trans "You already have an account" %}{% endblock head_title %}
+
+{% block auth_title %}{% trans "You already have an account" %}{% endblock auth_title %}
+
+{% block auth_description %}
+  {% if inactive %}
+    <p class="auth-card__description text-center">
+      {% blocktrans %}The account for {{ email }} isn't active, so we can't sign you in.{% endblocktrans %}
+    </p>
+  {% else %}
+    <p class="auth-card__description text-center">
+      {% blocktrans %}There's already an account for {{ email }}, but Google isn't connected to it yet.{% endblocktrans %}
+    </p>
+  {% endif %}
+{% endblock auth_description %}
+
+{% block auth_body %}
+  {% if inactive %}
+    <a class="button block" href="{% url 'pages:contact' %}">{% trans "Contact us" %}</a>
+  {% else %}
+    <p>{% trans "Reset your password to get in, then connect Google under Social Accounts on your account page. After that, you can sign in with Google." %}</p>
+    <form class="stack" method="post" action="{% url 'account_reset_password' %}">
+      {% csrf_token %}
+      <input type="hidden" name="email" value="{{ email }}">
+      <button class="button block" type="submit">{% trans "Email me a reset link" %}</button>
+    </form>
+  {% endif %}
+{% endblock auth_body %}
+
+{% block auth_footer %}
+  {% if not inactive %}
+    <p class="auth-card__description text-center">
+      {% trans "Know your password?" %}
+      <a href="{% url 'account_login' %}?next={% url 'socialaccount_connections' %}">{% trans "Sign in and connect Google" %}</a>
+    </p>
+  {% endif %}
+{% endblock auth_footer %}

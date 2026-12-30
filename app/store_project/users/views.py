@@ -3,8 +3,11 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.shortcuts import redirect
+from django.shortcuts import render
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
+from django.views.decorators.cache import never_cache
 from django.views.generic import DetailView
 from django.views.generic import UpdateView
 
@@ -13,6 +16,7 @@ from store_project.meso.names import clean_name
 from store_project.meso.names import coach_name
 from store_project.products.models import Book
 from store_project.products.models import Program
+from store_project.users.google_link import SESSION_KEY as EXISTING_ACCOUNT_KEY
 
 User = get_user_model()
 
@@ -97,3 +101,12 @@ class SignupView(AllauthSignupView):
 
 
 account_signup = SignupView.as_view()
+
+
+@never_cache
+def social_existing_account(request):
+    """Google gave an address that already has an account (see ``google_link``)."""
+    existing = request.session.get(EXISTING_ACCOUNT_KEY)
+    if not existing:
+        return redirect("account_login")
+    return render(request, "socialaccount/existing_account.html", existing)
