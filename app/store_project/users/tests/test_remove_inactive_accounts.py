@@ -279,6 +279,106 @@ def test_allow_name_permits_only_the_name(admin, ids_file, tmp_path):
     assert "Skipped, has other profile data: 1" in out
 
 
+def signed_in_later(**fields):
+    """An inactive account whose only mark is a sign-in a day after joining."""
+    user = inactive(**fields)
+    User.objects.filter(pk=user.pk).update(
+        last_login=user.date_joined + timedelta(days=1)
+    )
+    return user
+
+
+def test_allow_later_sign_in_removes_an_account_that_only_signed_in_later(
+    admin, ids_file, tmp_path
+):
+    user = signed_in_later()
+    out = apply(ids_file(user), tmp_path, "--allow-later-sign-in")
+    assert "Removed accounts: 1" in out
+    assert not exists(user)
+
+
+def test_without_allow_later_sign_in_a_later_sign_in_still_skips(
+    admin, ids_file, tmp_path
+):
+    user = signed_in_later()
+    out = apply(ids_file(user), tmp_path)
+    assert "Skipped, signed in after joining: 1" in out
+    assert exists(user)
+
+
+def add_verified(user):
+    EmailAddress.objects.filter(user=user).update(verified=True)
+
+
+def add_stripe(user):
+    User.objects.filter(pk=user.pk).update(stripe_customer_id="cus_123")
+
+
+def add_related(user):
+    SocialAccount.objects.create(user=user, provider="google", uid=str(user.pk))
+
+
+def add_name(user):
+    User.objects.filter(pk=user.pk).update(name="Some Name")
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (add_verified, "has a verified email address"),
+        (add_stripe, "has a Stripe customer id"),
+        (add_related, "has related rows"),
+        (add_name, "has a name"),
+    ],
+)
+def test_allow_later_sign_in_keeps_every_other_check(
+    change, reason, admin, ids_file, tmp_path
+):
+    user = signed_in_later()
+    change(user)
+    out = apply(ids_file(user), tmp_path, "--allow-later-sign-in")
+    assert f"Skipped, {reason}: 1" in out
+    assert "Skipped, signed in after joining" not in out
+    assert exists(user)
+
+
+def test_allow_name_and_allow_later_sign_in_are_independent(admin, ids_file, tmp_path):
+    later = signed_in_later()
+    named = inactive(name="Some Name")
+    both = signed_in_later(name="Some Name")
+    ids = ids_file(later, named, both)
+
+    out = apply(ids, tmp_path, "--allow-name")
+    assert "Skipped, signed in after joining: 2" in out
+    assert "Skipped, has a name" not in out
+    assert not exists(named)
+    assert exists(later) and exists(both)
+
+    out = apply(ids, tmp_path, "--allow-later-sign-in")
+    assert "Skipped, has a name: 1" in out
+    assert "Skipped, signed in after joining" not in out
+    assert not exists(later)
+    assert exists(both)
+
+    out = apply(ids, tmp_path, "--allow-name", "--allow-later-sign-in")
+    assert "Removed accounts: 1" in out
+    assert not exists(both)
+
+
+def test_allow_later_sign_in_does_not_loosen_the_snapshot(admin, ids_file, tmp_path):
+    user = inactive()
+    path = tmp_path / "snap.json"
+    path.write_text(json.dumps({str(user.pk): snapshot_of(user)}))
+    User.objects.filter(pk=user.pk).update(
+        last_login=user.date_joined + timedelta(days=1)
+    )
+    out = apply(
+        ids_file(user), tmp_path, "--allow-later-sign-in", "--snapshot", str(path)
+    )
+    assert "Skipped, changed since the snapshot: 1" in out
+    assert exists(user)
+
+
 def test_snapshot_skips_accounts_that_changed(admin, ids_file, tmp_path):
     same, signed_in, new_email, new_password = (inactive() for _ in range(4))
     snapshot = {
