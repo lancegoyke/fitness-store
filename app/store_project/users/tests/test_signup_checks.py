@@ -1,5 +1,6 @@
 """The email-and-password sign-up form's checks (store_project.users.signup)."""
 
+from datetime import timedelta
 from unittest import mock
 
 import pytest
@@ -17,6 +18,7 @@ from django.core import mail
 from django.core.cache import cache
 from django.test import Client
 from django.urls import reverse
+from django.utils import timezone
 
 from store_project.pages import turnstile
 from store_project.users import signup
@@ -542,3 +544,57 @@ def test_no_match_behaves_as_before(existing, typed):
     assert unknown_response.status_code == known_response.status_code == 302
     assert unknown_response.url == known_response.url
     assert unknown_mail == [([typed], False)]
+
+
+SPELLINGS = [
+    "annlee@gmail.com",
+    "a.nnlee@gmail.com",
+    "an.nlee@gmail.com",
+    "annlee@googlemail.com",
+    "annlee+1@gmail.com",
+    "ANNLEE+2@gmail.com",
+    "a.n.n.lee@gmail.com",
+]
+
+
+def test_all_spellings_of_one_mailbox_share_one_reset_budget(settings):
+    assert settings.ACCOUNT_RATE_LIMITS.get("reset_password") is None  # 5/m/key
+    UserFactory(email="ann.lee@gmail.com")
+
+    codes = [_reset(spelling).status_code for spelling in SPELLINGS]
+
+    assert codes == [302] * 5 + [429] * 2
+    assert _sent() == [(["ann.lee@gmail.com"], True)] * 5
+
+
+def test_the_mailbox_budget_reveals_nothing_about_unknown_mailboxes():
+    codes = [_reset(spelling).status_code for spelling in SPELLINGS]
+
+    assert codes == [302] * 5 + [429] * 2
+
+
+def test_one_request_mails_at_most_a_few_accounts_oldest_first():
+    start = timezone.now() - timedelta(days=30)
+    for n in range(10):
+        UserFactory(email=f"ann+{n}@outlook.com", date_joined=start + timedelta(n))
+
+    _reset("ann@outlook.com")
+
+    assert [m.to for m in mail.outbox] == [
+        ["ann+0@outlook.com"],
+        ["ann+1@outlook.com"],
+        ["ann+2@outlook.com"],
+    ]
+
+
+def test_accounts_with_a_verified_address_are_preferred():
+    old = timezone.now() - timedelta(days=30)
+    UserFactory(email="ann+old@outlook.com", date_joined=old)
+    newer = UserFactory(email="ann+new@outlook.com")
+    EmailAddress.objects.create(
+        user=newer, email="ann+new@outlook.com", primary=True, verified=True
+    )
+
+    _reset("ann@outlook.com")
+
+    assert _sent() == [(["ann+new@outlook.com"], True)]

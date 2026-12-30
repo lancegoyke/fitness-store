@@ -7,8 +7,10 @@ checks a public sign-up page needs:
   (:mod:`store_project.pages.turnstile`), under its own action name so a token
   solved for one form cannot be spent on the other. It fails closed the way the
   contact form does: if Cloudflare cannot be reached, or the keys are missing,
-  no account is created and the visitor is told so. The checks below run only
-  once it has passed, so they answer nobody who has not solved it.
+  no account is created and the visitor is told so. The two checks below run
+  only once it has passed, so neither answers anyone who has not solved it.
+  (allauth's own field checks, such as its exact-duplicate answer and password
+  validation, still run first, as they always have.)
 * **Disposable addresses.** Addresses at throwaway-mail domains are refused.
   The list comes from the maintained ``disposable-email-domains`` package;
   ``SIGNUP_BLOCKED_EMAIL_DOMAINS`` adds domains to it and
@@ -21,12 +23,16 @@ checks a public sign-up page needs:
 
 Because the mailbox rule can refuse an address that no account holds exactly,
 the password-reset form (:class:`AccountResetPasswordForm`) falls back to the
-same mailbox lookup, and mails each account it finds at the address that
-account has on file. Whoever was refused at sign-up can always get in that way.
+same mailbox lookup, and mails the accounts it finds at the addresses they have
+on file. Whoever was refused at sign-up can always get in that way. Every
+spelling of one mailbox shares one reset budget, so the fallback cannot be used
+to flood an inbox.
 
 All of this is on the email-and-password forms only. Google sign-up, accounts
 staff create, invites, and the sandbox do not go through them.
 """
+
+from typing import NamedTuple
 
 import idna
 from allauth.account import app_settings as account_settings
@@ -37,6 +43,8 @@ from allauth.account.forms import default_token_generator
 from allauth.account.internal.flows.password_reset import request_password_reset
 from allauth.account.models import EmailAddress
 from allauth.core import context
+from allauth.core.exceptions import ImmediateHttpResponse
+from allauth.core.internal import ratelimit
 from disposable_email_domains import allowlist as _package_allowlist
 from disposable_email_domains import blocklist as _package_blocklist
 from django import forms
@@ -56,6 +64,13 @@ DISPOSABLE_EMAIL_MESSAGE = _(
     "address you'll keep, so you can get your receipts and reset your "
     "password if you need to."
 )
+
+
+#: The most accounts one reset request mails through the mailbox fallback.
+MAILBOX_RESET_MAX_ACCOUNTS = 3
+
+#: The rate-limit action that counts reset requests per mailbox.
+MAILBOX_RESET_ACTION = "reset_password_mailbox"
 
 
 class InvalidAddress(ValueError):
@@ -155,12 +170,21 @@ def mailbox_in_use(email: str) -> bool:
     )
 
 
-def mailbox_accounts(email: str) -> list[tuple]:
+class MailboxAccount(NamedTuple):
+    user: object
+    #: The address the account has on file for this mailbox.
+    address: str
+    #: Whether that address is a verified allauth address.
+    verified: bool
+
+
+def mailbox_accounts(email: str) -> list[MailboxAccount]:
     """Active accounts with an address of this mailbox, each with that address.
 
     One entry per account. The address is the one the account has on file
     (never the one typed), preferring a verified allauth address, then the
-    account's own address, then an unverified allauth address.
+    account's own address, then an unverified allauth address. Accounts with
+    a verified address come first, then the oldest.
 
     Raises:
         InvalidAddress: the domain has no ASCII form.
@@ -175,14 +199,21 @@ def mailbox_accounts(email: str) -> list[tuple]:
     found: dict = {}
     for address in addresses:
         if address.verified:
-            found.setdefault(address.user_id, (address.user, address.email))
+            found.setdefault(
+                address.user_id, MailboxAccount(address.user, address.email, True)
+            )
     for user in User.objects.filter(email__iregex=pattern, is_active=True).order_by(
         "pk"
     ):
-        found.setdefault(user.pk, (user, user.email))
+        found.setdefault(user.pk, MailboxAccount(user, user.email, False))
     for address in addresses:
-        found.setdefault(address.user_id, (address.user, address.email))
-    return list(found.values())
+        found.setdefault(
+            address.user_id, MailboxAccount(address.user, address.email, False)
+        )
+    return sorted(
+        found.values(),
+        key=lambda entry: (not entry.verified, entry.user.date_joined),
+    )
 
 
 def _domain_and_parents(domain: str) -> list[str]:
@@ -271,36 +302,71 @@ class AccountSignupForm(SignupForm):
             self.add_error("email", EmailValidator.message)
 
 
+def _mailbox_reset_rates() -> str:
+    """The per-address part of allauth's ``reset_password`` limit (``5/m/key``).
+
+    Applied once more, keyed on the mailbox rather than the typed spelling. The
+    per-IP part is left out: allauth has already counted this request against
+    it.
+    """
+    rates = account_settings.RATE_LIMITS.get("reset_password") or ""
+    return ",".join(
+        part.strip() for part in rates.split(",") if part.strip().endswith("/key")
+    )
+
+
 class AccountResetPasswordForm(ResetPasswordForm):
     """allauth's password-reset request, falling back to the mailbox lookup.
 
-    When no account holds the typed address exactly, each active account with
-    an address of the same mailbox (see :func:`canonical_email`) is sent its
-    own reset mail at the address it has on file, never at the typed one. As
-    with several exact matches in allauth, every such account gets a mail.
-    The page that follows is the same whatever is found.
+    When no account holds the typed address exactly, active accounts with an
+    address of the same mailbox (see :func:`canonical_email`) are sent their
+    own reset mail at the address they have on file, never at the typed one.
+    As in allauth's exact lookup, accounts with a verified address are
+    preferred: if any has one, only those are mailed. At most
+    ``MAILBOX_RESET_MAX_ACCOUNTS`` are mailed per request, oldest first.
+
+    allauth limits reset requests per typed address, and every spelling of a
+    mailbox is a different typed address. So each request that reaches the
+    fallback is also counted against the same per-address budget keyed on the
+    mailbox, and past it gets allauth's own rate-limited response. It is counted
+    whether or not any account is found, so the limit reveals nothing.
+    Otherwise the page that follows is the same whatever is found.
 
     Wired in through ``ACCOUNT_FORMS["reset_password"]``.
     """
 
     def clean_email(self) -> str:
         email = super().clean_email()
+        self.mailbox = None
         self.mailbox_matches = []
         if not self.users:
             try:
-                self.mailbox_matches = mailbox_accounts(email)
+                self.mailbox = canonical_email(email)
+                matches = mailbox_accounts(email)
             except InvalidAddress:
-                pass
+                return email
+            verified = [match for match in matches if match.verified]
+            self.mailbox_matches = (verified or matches)[:MAILBOX_RESET_MAX_ACCOUNTS]
         return email
 
     def save(self, request, **kwargs) -> str:
-        if (
-            self.users
-            or not self.mailbox_matches
-            or account_settings.PASSWORD_RESET_BY_CODE_ENABLED
-        ):
+        if self.users or account_settings.PASSWORD_RESET_BY_CODE_ENABLED:
+            return super().save(request, **kwargs)
+        if self.mailbox:
+            limited = ratelimit.consume_or_429(
+                request,
+                app="allauth.account",
+                action=MAILBOX_RESET_ACTION,
+                config={MAILBOX_RESET_ACTION: _mailbox_reset_rates()},
+                key=self.mailbox,
+            )
+            if limited:
+                raise ImmediateHttpResponse(limited)
+        if not self.mailbox_matches:
             return super().save(request, **kwargs)
         token_generator = kwargs.get("token_generator", default_token_generator)
-        for user, address in self.mailbox_matches:
-            request_password_reset(request, address, [user], token_generator)
+        for match in self.mailbox_matches:
+            request_password_reset(
+                request, match.address, [match.user], token_generator
+            )
         return self.cleaned_data["email"]
