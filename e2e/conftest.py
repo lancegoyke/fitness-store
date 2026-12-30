@@ -9,12 +9,15 @@ doing.
 
 import json
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 from django.conf import settings
 from django.core.cache import cache
+from django.core.handlers.wsgi import WSGIHandler
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
@@ -31,7 +34,11 @@ from store_project.meso.models import ProposedChange
 from store_project.meso.tests._helpers import day
 from store_project.meso.tests._helpers import presc
 from store_project.meso.tests._helpers import sub_line
+from store_project.pages import turnstile
 from store_project.users.factories import UserFactory
+
+from ._bot_check import BotCheck
+from ._outside_world import OutsideWorld
 
 # pytest-playwright's sync API keeps an asyncio event loop running on the test
 # thread, so Django's async-safety check refuses ORM calls made from test code
@@ -138,6 +145,52 @@ def browser_context_args(browser_context_args, live_server):
         "base_url": live_server.url,
         "service_workers": "block",
     }
+
+
+@pytest.fixture(scope="session")
+def outside_world():
+    """Stands between the browser and the internet (see `_outside_world.py`)."""
+    return OutsideWorld(user_agent=DESKTOP_CONTEXT_ARGS["user_agent"])
+
+
+@pytest.fixture
+def bot_check(settings, monkeypatch, live_server):
+    """Cloudflare's side of the sign-up bot check (see `_bot_check.py`).
+
+    Passes unless a test sets `bot_check.passes = False`.
+    """
+    check = BotCheck(fallback_post=turnstile.requests.post)
+    monkeypatch.setattr(turnstile.requests, "post", check.post)
+    # The test settings allow only the Django test client's "testserver".
+    settings.TURNSTILE_ALLOWED_HOSTNAMES = [urlsplit(live_server.url).hostname]
+    return check
+
+
+@pytest.fixture
+def stand_ins(outside_world, bot_check):
+    """`stand_ins(context)` — answer a context's third-party requests locally.
+
+    `new_context` does this already. Only a test that opens a context straight
+    from a `browser` has to call it.
+    """
+
+    def _install(context):
+        outside_world.install(context)
+        # Second, because the latest matching route wins.
+        bot_check.install(context)
+        return context
+
+    return _install
+
+
+@pytest.fixture
+def new_context(new_context, stand_ins):
+    """pytest-playwright's own factory, with third parties stood in for."""
+
+    def _new_context(**kwargs):
+        return stand_ins(new_context(**kwargs))
+
+    return _new_context
 
 
 @pytest.fixture
@@ -259,6 +312,29 @@ def shot(page, viewport, request):
 # ---------------------------------------------------------------------------
 # Isolation — mirrors app/store_project/conftest.py, which doesn't reach here
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _one_request_at_a_time():
+    """Run the live server's views one after another.
+
+    The test database is in-memory SQLite, and `live_server` answers each
+    request on its own thread over one shared connection. Two views at once
+    corrupt each other's queries: a row that exists comes back missing (a 404)
+    or a savepoint vanishes (a 500). A page that sends two requests together,
+    as the athlete's does on reconnecting, then failed now and again.
+    Production gives every request thread its own PostgreSQL connection.
+    """
+    lock = threading.Lock()
+    handle = WSGIHandler.__call__
+
+    def _handle_alone(self, environ, start_response):
+        with lock:
+            return handle(self, environ, start_response)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(WSGIHandler, "__call__", _handle_alone)
+        yield
 
 
 @pytest.fixture(autouse=True)

@@ -338,8 +338,8 @@ pytest-playwright empties `e2e/test-results/` at the start of every run, which
 is why screenshots live in their own folder. Both are gitignored.
 
 **Fixtures** in `e2e/conftest.py`. `login(user)` logs a browser context in by
-copying the session cookie from a `force_login`. `test_login.py` is the one
-test that drives the real allauth form. `press(locator)` taps on phone and
+copying the session cookie from a `force_login`. `test_login.py` drives the
+real allauth login form instead. `press(locator)` taps on phone and
 clicks on desktop. `shot(step)` saves a full-page screenshot.
 `new_page(desktop=False)` opens a page in a second browser context with its
 own cookies, for a journey with two people in it; `desktop=True` opens it at
@@ -350,7 +350,17 @@ own cookies, for a journey with two people in it; `desktop=True` opens it at
 `delivered_plan` builds a coach, an athlete and one delivered session from the
 app's factories. Every test gets a fresh browser context with service workers
 blocked, so the athlete PWA's cache can't hide a server change. Wait with
-`expect()` and `page.expect_response()`, never a sleep.
+`expect()` and `page.expect_response()`, never a sleep, and never
+`wait_for_load_state("networkidle")` after a click: once a page has been idle
+it returns at once.
+
+**Third parties are stood in for.** No page in the suite reaches the internet.
+Google Fonts files are downloaded once per run and replayed (system fonts if
+that fails), Cloudflare's bot check is played by the `bot_check` fixture, and
+everything else is refused. The sign-up form's own code runs unmodified:
+submit it with `submit_sign_up(page, press)`, which waits for the check's
+token, and set `bot_check.passes = False` to have the check refuse. A test that
+opens a context straight from a `browser` must call `stand_ins(context)`.
 
 A journey that only makes sense at desktop (the designer, the agent) runs once
 with `@pytest.mark.parametrize("viewport", ["desktop"], indirect=True)`. The
@@ -358,10 +368,10 @@ agent journey turns on the fake agent with pytest-django's `settings` fixture
 (`settings.MESO_AGENT_FAKE = True`). That changes settings for the whole
 process, so the `live_server` thread sees it too, and the test settings
 already run the agent inline. The test database is in-memory SQLite, and
-`live_server` shares its one connection across its request threads. Two
-requests at the same moment can collide there ("no such savepoint", a 500)
-even though Postgres handles them fine. A journey where the page sends two
-writes at once can fail for that reason alone.
+`live_server` shares its one connection across its request threads. Two views at
+once would corrupt each other's queries, so `conftest.py` runs them one at a
+time. That means the suite can't show a real race between requests; those tests
+belong with the PostgreSQL ones.
 
 **`data-testid` convention.** Kebab-case `<surface>-<thing>[-<action>]`, the
 same as the React designer island: `session-log`, `sub-line-input`,

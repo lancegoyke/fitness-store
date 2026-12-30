@@ -36,6 +36,17 @@ def _retype(page, slot, text):
     return name
 
 
+def _rename_saved(page):
+    """Wraps the key press that saves a row name, until the server answers.
+
+    Not `wait_for_load_state("networkidle")`: a page that has once been idle
+    counts as idle for good, so that returns before a later save has landed.
+    """
+    return page.expect_response(
+        lambda r: r.request.method == "POST" and "/prescription/" in r.url and r.ok
+    )
+
+
 @pytest.mark.parametrize("viewport", ["desktop"], indirect=True)
 def test_pick_a_catalog_suggestion_renames_and_links(
     page, live_server, login, block_plan
@@ -56,12 +67,11 @@ def test_pick_a_catalog_suggestion_renames_and_links(
 
     page.keyboard.press("ArrowDown")
     page.keyboard.press("ArrowDown")
-    page.keyboard.press("Enter")
+    with _rename_saved(page):
+        page.keyboard.press("Enter")
     expect(name).to_have_value("Goblet Squat")
     expect(name).to_be_focused()
     expect(listbox).to_have_count(0)
-    # Let the POST land before the DB check / reload.
-    page.wait_for_load_state("networkidle")
 
     slot.refresh_from_db()
     assert slot.name == "Goblet Squat"
@@ -82,8 +92,8 @@ def test_typing_a_different_name_after_a_pick_unlinks(
 
     _retype(page, slot, "gob")
     page.keyboard.press("ArrowDown")
-    page.keyboard.press("Enter")
-    page.wait_for_load_state("networkidle")
+    with _rename_saved(page):
+        page.keyboard.press("Enter")
     slot.refresh_from_db()
     assert slot.exercise_id == goblet.pk
 
@@ -91,8 +101,8 @@ def test_typing_a_different_name_after_a_pick_unlinks(
     name = _retype(page, slot, "Goblet Squat (pause)")
     expect(page.get_by_role("listbox")).to_have_count(0)  # nothing left to suggest
     expect(name).to_have_value("Goblet Squat (pause)")
-    page.keyboard.press("Tab")
-    page.wait_for_load_state("networkidle")
+    with _rename_saved(page):
+        page.keyboard.press("Tab")
 
     slot.refresh_from_db()
     assert slot.name == "Goblet Squat (pause)"

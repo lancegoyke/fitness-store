@@ -22,6 +22,8 @@ from store_project.meso.factories import CoachSubscriptionFactory
 from store_project.meso.models import CoachInvite
 from store_project.meso.models import CoachSubscription
 
+from ._bot_check import submit_sign_up
+
 pytestmark = pytest.mark.django_db
 
 # A brand-new person with no account.
@@ -127,7 +129,7 @@ def _invitee_follows_link_and_signs_up(invitee_page, press, shot, claim_url, ema
     signup_form = invitee_page.locator("#email-form")
     signup_form.locator("#id_email").fill(email)
     signup_form.locator("#id_password1").fill(INVITEE_PASSWORD)
-    press(invitee_page.get_by_role("button", name="Sign Up"))
+    submit_sign_up(invitee_page, press)
 
     invitee_page.wait_for_url(lambda url: "/accounts/signup/" not in url)
     shot("03-invitee-lands-after-signup", on=invitee_page)

@@ -228,10 +228,7 @@ def test_typed_line_offline_survives_reconnect(
 
     The line shows "saved offline — will sync", never "couldn't save", and
     the page doesn't say "Saved ✓" while it waits. On reconnect the line's
-    write reaches the server before the queued log does. Sending them one at a
-    time also matters here: `live_server` on the in-memory SQLite test
-    database shares one connection across its request threads, so two
-    requests at the same moment collide ("no such savepoint", a 500).
+    write reaches the server before the queued log does.
     """
     page.add_init_script(INFLIGHT_JS)
     login(delivered_plan.athlete)

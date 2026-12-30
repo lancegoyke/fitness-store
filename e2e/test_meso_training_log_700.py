@@ -160,7 +160,7 @@ def test_athlete_keeps_a_deleted_days_workout_and_reaches_it_after_the_coach_lea
 
 @pytest.mark.parametrize("viewport", ["phone"], indirect=True)
 def test_offline_navigation_to_the_training_log_lands_on_the_offline_shell(
-    browser, live_server, viewport, two_day_plan
+    browser, live_server, viewport, two_day_plan, stand_ins
 ):
     p = two_day_plan
     squat = p.squat
@@ -175,6 +175,7 @@ def test_offline_navigation_to_the_training_log_lands_on_the_offline_shell(
     context = browser.new_context(
         base_url=live_server.url, service_workers="allow", **viewport["context_args"]
     )
+    stand_ins(context)
     try:
         client = Client()
         client.force_login(two_day_plan.athlete)

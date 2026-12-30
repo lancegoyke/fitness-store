@@ -7,11 +7,10 @@ the server, the athlete sees the date, and blanking the line reaps the log and
 the row.
 
 Desktop only: the designer is a desktop surface and the athlete screenshot is
-taken at a fixed phone size, so this test does not use the viewport matrix.
+taken at a fixed phone size, so this test runs once, not at every viewport.
 """
 
 import datetime
-from pathlib import Path
 
 import pytest
 from django.conf import settings
@@ -23,8 +22,6 @@ from store_project.meso import presenters
 from store_project.meso.models import SessionLog
 
 pytestmark = pytest.mark.django_db
-
-SHOTS = Path("/home/lance/meso-199-shots/756")
 
 
 def _login(context, live_server, user):
@@ -49,12 +46,14 @@ def _is_log_date_post(response):
     return response.request.method == "POST" and "/log-date/" in response.url
 
 
-def test_coach_dates_a_workout_in_the_past(new_context, live_server, delivered_plan):
+@pytest.mark.parametrize("viewport", ["desktop"], indirect=True)
+def test_coach_dates_a_workout_in_the_past(
+    new_context, live_server, shot, delivered_plan
+):
     plan = delivered_plan
     session_id = plan.session.pk
     today = timezone.localdate()
     past = today - datetime.timedelta(days=14)
-    SHOTS.mkdir(parents=True, exist_ok=True)
 
     coach_context = new_context(
         viewport={"width": 1280, "height": 900},
@@ -104,7 +103,7 @@ def test_coach_dates_a_workout_in_the_past(new_context, live_server, delivered_p
     coach.reload()
     date_input = coach.get_by_test_id(f"workout-date-{session_id}")
     expect(date_input).to_have_value(past.isoformat())
-    coach.screenshot(path=str(SHOTS / "coach_designer_workout_date.png"))
+    shot("01-designer-workout-date", on=coach)
 
     # 4. A year before 2000 is refused by the server; the date comes back.
     date_input.fill("0026-11-30")
@@ -130,7 +129,7 @@ def test_coach_dates_a_workout_in_the_past(new_context, live_server, delivered_p
     field = athlete.get_by_test_id("workout-date")
     expect(field).to_be_visible()
     expect(field).to_have_value(past.isoformat())
-    athlete.screenshot(path=str(SHOTS / "athlete_session_workout_date_phone.png"))
+    shot("02-athlete-workout-date", on=athlete, viewport_id="phone")
     athlete.goto(reverse("meso:athlete_log"))
     label = presenters._log_day_label(past, timezone.localdate())
     expect(athlete.get_by_test_id("training-log-entry").first).to_contain_text(label)
