@@ -413,6 +413,7 @@ class TestClaimFlagLifetime:
             {
                 "email": "jordan.new@example.com",
                 "password1": PASSWORD,
+                "cf-turnstile-response": "a-token",
                 "name": "Jordan Ellis",
                 "next": _claim_url(invite),
             },

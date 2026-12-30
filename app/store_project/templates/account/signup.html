@@ -47,9 +47,19 @@
       <input type="hidden" name="{{ redirect_field_name }}" value="{{ redirect_field_value }}" />
     {% endif %}
 
+    {# Cloudflare Turnstile, checked server-side (store_project.users.signup). #}
+    {# data-action keeps a token solved here from being spent on another form. #}
+    <div class="cf-turnstile"
+         data-sitekey="{{ TURNSTILE_SITE_KEY }}"
+         data-action="signup"></div>
+
     <button class="primaryAction button block" type="submit">{% trans "Sign Up" %}</button>
   </form>
 {% endblock auth_body %}
+
+{% block javascript %}
+  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+{% endblock javascript %}
 
 {% block auth_footer %}
   <div class="or-separator">

@@ -1,4 +1,5 @@
 from allauth.account.views import SignupView as AllauthSignupView
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.mixins import LoginRequiredMixin
@@ -87,6 +88,7 @@ class SignupView(AllauthSignupView):
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
+        ctx["TURNSTILE_SITE_KEY"] = settings.TURNSTILE_SITE_KEY
         invite = self._claim_invite()
         if invite is not None:
             ctx["claim_invite"] = True

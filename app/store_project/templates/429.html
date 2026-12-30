@@ -1,0 +1,12 @@
+{% extends '_base.html' %}
+
+{% load i18n %}
+
+{% block head_title %}{% trans "Too many attempts" %}{% endblock head_title %}
+
+{% block content %}
+  <h1>{% trans "Too many attempts" %}</h1>
+
+  <p>{% trans "We've had several tries from your connection in a short time, so we're pausing this one. Please wait a while and try again." %}</p>
+
+{% endblock content %}

@@ -124,14 +124,15 @@ stripe.Webhook.construct_event = unittest.mock.Mock(
 TURNSTILE_ALLOWED_HOSTNAMES = ["testserver"]
 
 # Mock requests.post so no test reaches Cloudflare's siteverify. The default is a
-# well-formed pass; tests that need a rejection patch
-# ``store_project.pages.turnstile.requests.post`` themselves.
+# well-formed pass that echoes no action, so it passes on every form that has a
+# widget (contact, sign-up); tests that need a rejection or a specific action
+# patch ``store_project.pages.turnstile.requests.post`` themselves.
 requests.post = unittest.mock.Mock(
     return_value=unittest.mock.Mock(
         json=lambda: {
             "success": True,
             "hostname": "testserver",
-            "action": "contact",
+            "action": "",
             "error-codes": [],
         }
     )

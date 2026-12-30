@@ -95,6 +95,7 @@ class TestTrialChoiceThroughSignup:
             {
                 "email": "newcoach@example.com",
                 "password1": PASSWORD,
+                "cf-turnstile-response": "a-token",
                 "name": "New Coach",
                 "next": nxt,
             },
@@ -293,6 +294,7 @@ class TestInviteThroughSignupAndLogin:
             {
                 "email": "jordan.other@example.com",
                 "password1": PASSWORD,
+                "cf-turnstile-response": "a-token",
                 "name": "Jordan Ellis",
                 "next": _claim(invite.token),
             },

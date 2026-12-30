@@ -266,6 +266,10 @@ ACCOUNT_ADAPTER = "store_project.users.adapters.AccountAdapter"
 ACCOUNT_LOGIN_METHODS = {"email"}
 ACCOUNT_SIGNUP_FIELDS = ["email*", "password1*"]
 ACCOUNT_SIGNUP_FORM_CLASS = "store_project.users.forms.SignupForm"
+# The email-and-password form only: Turnstile, disposable domains, and one
+# account per mailbox (store_project.users.signup). Google sign-up uses
+# allauth's social form, which this does not touch.
+ACCOUNT_FORMS = {"signup": "store_project.users.signup.AccountSignupForm"}
 ACCOUNT_UNIQUE_EMAIL = True
 ACCOUNT_SESSION_REMEMBER = True
 ACCOUNT_EMAIL_CONFIRMATION_EXPIRE_DAYS = 7
@@ -282,7 +286,14 @@ NEW_PASSWORD_NOTICE = os.environ.get("NEW_PASSWORD_NOTICE", "true").lower() in (
     "true",
     "yes",
 )
-ACCOUNT_RATE_LIMITS = {"login_failed": "9/10m/ip,5/5m/key"}
+# signup: every sign-up POST from one address counts, including ones sent back
+# for a typo or a weak password, so the hourly figure leaves room for a person
+# who needs several tries, or a few people on one network (a gym's wifi). The
+# daily figure caps a slow, steady stream from one address. IPv6 counts per /64.
+ACCOUNT_RATE_LIMITS = {
+    "login_failed": "9/10m/ip,5/5m/key",
+    "signup": "10/h/ip,20/d/ip",
+}
 SOCIALACCOUNT_QUERY_EMAIL = True
 SOCIALACCOUNT_EMAIL_REQUIRED = True
 SOCIALACCOUNT_STORE_TOKENS = False
@@ -541,13 +552,14 @@ OAUTH2_PROVIDER = {
     ),
 }
 
-# Cloudflare Turnstile (contact form bot protection)
+# Cloudflare Turnstile (contact and sign-up form bot protection)
 # ------------------------------------------------------------------------------
 # Replaces Google reCAPTCHA v2, whose checkbox is now solved in bulk for a
 # fraction of a cent. Keys come from the Turnstile dashboard:
 # https://dash.cloudflare.com/?to=/:account/turnstile
 #
-# The site key is public -- it ships in the HTML of the contact page. The secret
+# The site key is public -- it ships in the HTML of the contact and sign-up
+# pages. The secret
 # key must only ever come from the environment. Verification fails closed when
 # it is unset, so a misconfigured deploy rejects submissions rather than
 # accepting everything (see store_project.pages.turnstile).
@@ -563,6 +575,8 @@ TURNSTILE_ENDPOINT = (
 # The action the widget stamps onto its token (``data-action`` in contact.html),
 # echoed back by siteverify so a token minted elsewhere cannot be replayed here.
 TURNSTILE_ACTION = "contact"
+# Same, for the sign-up form (data-action in account/signup.html).
+TURNSTILE_SIGNUP_ACTION = "signup"
 
 # Hostnames a challenge may legitimately have been served from. The sitekey is
 # public, so anyone can embed the widget on their own page and farm solves --
@@ -574,6 +588,20 @@ TURNSTILE_ALLOWED_HOSTNAMES = [
     for hostname in os.environ.get("TURNSTILE_ALLOWED_HOSTNAMES", "").split(" ")
     if hostname
 ] or [host for host in ALLOWED_HOSTS if host != "*"]
+
+# Disposable-mail domains refused at sign-up
+# ------------------------------------------------------------------------------
+# The list itself comes from the disposable-email-domains package (refresh it
+# with `uv lock --upgrade-package disposable-email-domains`). These two
+# space-separated settings adjust it without a release: BLOCKED adds domains,
+# ALLOWED removes domains the list wrongly includes. Subdomains follow their
+# parent. See store_project.users.signup.
+SIGNUP_BLOCKED_EMAIL_DOMAINS = os.environ.get(
+    "SIGNUP_BLOCKED_EMAIL_DOMAINS", ""
+).split()
+SIGNUP_ALLOWED_EMAIL_DOMAINS = os.environ.get(
+    "SIGNUP_ALLOWED_EMAIL_DOMAINS", ""
+).split()
 
 # Cache
 

@@ -194,6 +194,7 @@ class TestTextOnlyKindsMatchRealSenders:
             {
                 "email": "text-only-kinds-signup@example.com",
                 "password1": "a very unguessable pw 42",
+                "cf-turnstile-response": "a-token",
             },
         )
         kinds_seen.add(self._check(mail.outbox[0]))
