@@ -1,4 +1,4 @@
-"""Checks on the email-and-password sign-up form.
+"""Checks on the email-and-password sign-up form, and the matching reset lookup.
 
 allauth's own sign-up takes any address and password, so this form adds the
 checks a public sign-up page needs:
@@ -7,7 +7,8 @@ checks a public sign-up page needs:
   (:mod:`store_project.pages.turnstile`), under its own action name so a token
   solved for one form cannot be spent on the other. It fails closed the way the
   contact form does: if Cloudflare cannot be reached, or the keys are missing,
-  no account is created and the visitor is told so.
+  no account is created and the visitor is told so. The checks below run only
+  once it has passed, so they answer nobody who has not solved it.
 * **Disposable addresses.** Addresses at throwaway-mail domains are refused.
   The list comes from the maintained ``disposable-email-domains`` package;
   ``SIGNUP_BLOCKED_EMAIL_DOMAINS`` adds domains to it and
@@ -18,12 +19,22 @@ checks a public sign-up page needs:
   answers an exact duplicate. The typed address is stored as typed, and no
   existing account is changed.
 
-All of this is on the email-and-password form only. Google sign-up, accounts
-staff create, invites, and the sandbox do not go through it.
+Because the mailbox rule can refuse an address that no account holds exactly,
+the password-reset form (:class:`AccountResetPasswordForm`) falls back to the
+same mailbox lookup, and mails each account it finds at the address that
+account has on file. Whoever was refused at sign-up can always get in that way.
+
+All of this is on the email-and-password forms only. Google sign-up, accounts
+staff create, invites, and the sandbox do not go through them.
 """
 
+import idna
+from allauth.account import app_settings as account_settings
 from allauth.account.adapter import get_adapter
+from allauth.account.forms import ResetPasswordForm
 from allauth.account.forms import SignupForm
+from allauth.account.forms import default_token_generator
+from allauth.account.internal.flows.password_reset import request_password_reset
 from allauth.account.models import EmailAddress
 from allauth.core import context
 from disposable_email_domains import allowlist as _package_allowlist
@@ -31,6 +42,7 @@ from disposable_email_domains import blocklist as _package_blocklist
 from django import forms
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.validators import EmailValidator
 from django.utils.translation import gettext_lazy as _
 
 from store_project.pages import turnstile
@@ -46,29 +58,48 @@ DISPOSABLE_EMAIL_MESSAGE = _(
 )
 
 
+class InvalidAddress(ValueError):
+    """The address's domain cannot be written as an ASCII host name."""
+
+
 def _split(email: str) -> tuple[str, str]:
     local, _, domain = email.strip().lower().rpartition("@")
     return local, domain
 
 
+def _ascii_domain(domain: str) -> str:
+    """The domain as DNS spells it: ``bücher.de`` -> ``xn--bcher-kva.de``."""
+    try:
+        return idna.encode(domain, uts46=True).decode("ascii").lower()
+    except (idna.IDNAError, UnicodeError) as error:
+        raise InvalidAddress(domain) from error
+
+
+def _subaddress_domains() -> frozenset[str]:
+    return GMAIL_DOMAINS | {d.lower() for d in settings.SUBADDRESS_EMAIL_DOMAINS}
+
+
 def canonical_email(email: str) -> str:
     """The mailbox an address delivers to, as far as the provider tells us.
 
-    * A ``+tag`` is dropped for every domain. Plus addressing is the standard
-      way to tag mail for one mailbox (Gmail, Outlook, iCloud, Fastmail,
-      Proton and most hosted mail support it), so ``ann+shop@example.com`` and
-      ``ann@example.com`` are taken to be one person.
+    * A ``+tag`` is dropped only at providers that deliver ``name+tag@`` to
+      ``name@`` (``SUBADDRESS_EMAIL_DOMAINS``, plus Gmail). Anywhere else
+      ``name+tag`` may be a different mailbox, so it is kept.
     * For Gmail only, dots in the local part are dropped and ``googlemail.com``
       is read as ``gmail.com``. Other providers treat dots as significant.
+    * The domain is written in its ASCII (IDNA) form.
 
     Only used to compare addresses. Nothing stores the result.
+
+    Raises:
+        InvalidAddress: the domain has no ASCII form.
     """
     local, domain = _split(email)
+    domain = _ascii_domain(domain)
     if not local:
-        return email.strip().lower()
-    base = local.split("+", 1)[0]
-    if base:
-        local = base
+        return f"@{domain}"
+    if domain in _subaddress_domains():
+        local = local.split("+", 1)[0] or local
     if domain in GMAIL_DOMAINS:
         local = local.replace(".", "") or local
         domain = "gmail.com"
@@ -95,8 +126,15 @@ def _mailbox_pattern(email: str) -> str:
         domain_pattern = r"(gmail|googlemail)\.com"
     else:
         local_pattern = _literal(local)
-        domain_pattern = _literal(domain)
-    return rf"^{local_pattern}(\+[^@]*)?@{domain_pattern}$"
+        # A stored address may spell an international domain either way.
+        spellings = {domain}
+        try:
+            spellings.add(idna.decode(domain))
+        except (idna.IDNAError, UnicodeError):
+            pass
+        domain_pattern = "(" + "|".join(_literal(s) for s in sorted(spellings)) + ")"
+    tag = r"(\+[^@]*)?" if domain in _subaddress_domains() else ""
+    return rf"^{local_pattern}{tag}@{domain_pattern}$"
 
 
 def mailbox_in_use(email: str) -> bool:
@@ -105,6 +143,9 @@ def mailbox_in_use(email: str) -> bool:
     Looks at the account's own address and at every address allauth holds
     for it, verified or not, which is what allauth's exact-duplicate check
     looks at too.
+
+    Raises:
+        InvalidAddress: the domain has no ASCII form.
     """
     pattern = _mailbox_pattern(email)
     User = get_user_model()
@@ -112,6 +153,36 @@ def mailbox_in_use(email: str) -> bool:
         User.objects.filter(email__iregex=pattern).exists()
         or EmailAddress.objects.filter(email__iregex=pattern).exists()
     )
+
+
+def mailbox_accounts(email: str) -> list[tuple]:
+    """Active accounts with an address of this mailbox, each with that address.
+
+    One entry per account. The address is the one the account has on file
+    (never the one typed), preferring a verified allauth address, then the
+    account's own address, then an unverified allauth address.
+
+    Raises:
+        InvalidAddress: the domain has no ASCII form.
+    """
+    pattern = _mailbox_pattern(email)
+    User = get_user_model()
+    addresses = list(
+        EmailAddress.objects.filter(email__iregex=pattern, user__is_active=True)
+        .select_related("user")
+        .order_by("pk")
+    )
+    found: dict = {}
+    for address in addresses:
+        if address.verified:
+            found.setdefault(address.user_id, (address.user, address.email))
+    for user in User.objects.filter(email__iregex=pattern, is_active=True).order_by(
+        "pk"
+    ):
+        found.setdefault(user.pk, (user, user.email))
+    for address in addresses:
+        found.setdefault(address.user_id, (address.user, address.email))
+    return list(found.values())
 
 
 def _domain_and_parents(domain: str) -> list[str]:
@@ -134,9 +205,13 @@ def _allowed_domains() -> frozenset[str]:
 
 
 def is_disposable(email: str) -> bool:
-    """Whether the address is at a throwaway-mail domain, or a subdomain of one."""
+    """Whether the address is at a throwaway-mail domain, or a subdomain of one.
+
+    Raises:
+        InvalidAddress: the domain has no ASCII form.
+    """
     _local, domain = _split(email)
-    candidates = _domain_and_parents(domain)
+    candidates = _domain_and_parents(_ascii_domain(domain))
     if not candidates:
         return False
     if _allowed_domains().intersection(candidates):
@@ -170,26 +245,62 @@ class AccountSignupForm(SignupForm):
     which allauth builds separately, is unaffected.
     """
 
-    def clean_email(self) -> str:
-        email = super().clean_email()
-        if not email:
-            return email
-        if is_disposable(email):
-            raise forms.ValidationError(DISPOSABLE_EMAIL_MESSAGE)
-        if mailbox_in_use(email):
-            # Exactly what allauth says for an exact duplicate here, so an
-            # address of a known mailbox reveals no more than the address itself.
-            raise get_adapter().validation_error("email_taken")
-        return email
-
     def clean(self) -> dict:
-        cleaned_data = super().clean()
-        request = context.request
+        super().clean()
         result = turnstile.verify(
             self.data.get(turnstile.TOKEN_FIELD, ""),
-            remote_ip=client_ip(request),
+            remote_ip=client_ip(context.request),
             action=settings.TURNSTILE_SIGNUP_ACTION,
         )
         if not result.success:
             raise forms.ValidationError(turnstile_error_message(result))
-        return cleaned_data
+        email = self.cleaned_data.get("email")
+        if email:
+            self._check_address(email)
+        return self.cleaned_data
+
+    def _check_address(self, email: str) -> None:
+        try:
+            if is_disposable(email):
+                self.add_error("email", DISPOSABLE_EMAIL_MESSAGE)
+            elif mailbox_in_use(email):
+                # Exactly what allauth says for an exact duplicate, so an
+                # address of a known mailbox reveals no more than the address.
+                self.add_error("email", get_adapter().validation_error("email_taken"))
+        except InvalidAddress:
+            self.add_error("email", EmailValidator.message)
+
+
+class AccountResetPasswordForm(ResetPasswordForm):
+    """allauth's password-reset request, falling back to the mailbox lookup.
+
+    When no account holds the typed address exactly, each active account with
+    an address of the same mailbox (see :func:`canonical_email`) is sent its
+    own reset mail at the address it has on file, never at the typed one. As
+    with several exact matches in allauth, every such account gets a mail.
+    The page that follows is the same whatever is found.
+
+    Wired in through ``ACCOUNT_FORMS["reset_password"]``.
+    """
+
+    def clean_email(self) -> str:
+        email = super().clean_email()
+        self.mailbox_matches = []
+        if not self.users:
+            try:
+                self.mailbox_matches = mailbox_accounts(email)
+            except InvalidAddress:
+                pass
+        return email
+
+    def save(self, request, **kwargs) -> str:
+        if (
+            self.users
+            or not self.mailbox_matches
+            or account_settings.PASSWORD_RESET_BY_CODE_ENABLED
+        ):
+            return super().save(request, **kwargs)
+        token_generator = kwargs.get("token_generator", default_token_generator)
+        for user, address in self.mailbox_matches:
+            request_password_reset(request, address, [user], token_generator)
+        return self.cleaned_data["email"]

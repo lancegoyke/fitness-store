@@ -37,6 +37,7 @@ dependencies = [
   "django-oauth-toolkit>=3.4.2,<3.5",
   "nh3>=0.3.8",
   "disposable-email-domains>=0.0.308",
+  "idna>=3.18",
 ]
 
 [dependency-groups]

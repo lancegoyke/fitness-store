@@ -185,9 +185,11 @@ def test_the_visitor_address_is_sent_to_cloudflare(settings):
         ("ann.lee@googlemail.com", "AnnLee@Gmail.com"),
         ("annlee@gmail.com", "ann.lee+promo@gmail.com"),
         ("annlee+old@gmail.com", "annlee@gmail.com"),
-        ("ann@example.com", "ann+shop@example.com"),
-        ("ann+shop@example.com", "ann+other@example.com"),
-        ("Ann@Example.com", "ann+x@EXAMPLE.com"),
+        ("ann@outlook.com", "ann+shop@outlook.com"),
+        ("ann+shop@icloud.com", "ann+other@icloud.com"),
+        ("Ann@Fastmail.com", "ann+x@FASTMAIL.com"),
+        ("ann+x@proton.me", "ann@proton.me"),
+        ("ann@yandex.ru", "ann+y@yandex.ru"),
     ],
 )
 def test_another_address_of_an_existing_mailbox_is_refused(existing, typed):
@@ -235,6 +237,9 @@ def test_the_answer_matches_an_exact_duplicate():
         # A longer mailbox name that merely starts the same way.
         ("ann.lee2@gmail.com", "annlee@gmail.com"),
         ("ann@example.com", "an@example.com"),
+        # A +tag is a different mailbox at a provider not known to sub-address.
+        ("ann@example.com", "ann+shop@example.com"),
+        ("ann+shop@example.com", "ann+other@example.com"),
     ],
 )
 def test_a_different_mailbox_is_not_a_duplicate(existing, typed):
@@ -250,27 +255,91 @@ def test_a_different_mailbox_is_not_a_duplicate(existing, typed):
     [
         ("Ann.Lee+Promo@GoogleMail.com", "annlee@gmail.com"),
         ("ann.lee@gmail.com", "annlee@gmail.com"),
-        ("ann.lee+x@example.com", "ann.lee@example.com"),
-        ("ann+a+b@example.com", "ann@example.com"),
-        ("+only@example.com", "+only@example.com"),
-        ("o'brien+news@example.ie", "o'brien@example.ie"),
+        ("ann.lee+x@outlook.com", "ann.lee@outlook.com"),
+        ("ann+a+b@icloud.com", "ann@icloud.com"),
+        ("+only@outlook.com", "+only@outlook.com"),
+        ("ann.lee+x@example.com", "ann.lee+x@example.com"),
+        ("Ann@Bücher.de", "ann@xn--bcher-kva.de"),
     ],
 )
 def test_canonical_email(email, expected):
     assert signup.canonical_email(email) == expected
 
 
+def test_settings_add_a_sub_addressing_provider(settings):
+    UserFactory(email="ann@example.org")
+    assert not signup.mailbox_in_use("ann+x@example.org")
+
+    settings.SUBADDRESS_EMAIL_DOMAINS = ["example.org"]
+    assert signup.mailbox_in_use("ann+x@example.org")
+
+
 def test_an_unusual_local_part_is_matched_literally():
-    UserFactory(email="o'brien_%{x}@example.ie")
-    assert signup.mailbox_in_use("o'brien_%{x}+news@example.ie")
-    assert not signup.mailbox_in_use("o'brien_x@example.ie")
+    UserFactory(email="o'brien_%{x}@outlook.com")
+    assert signup.mailbox_in_use("o'brien_%{x}+news@outlook.com")
+    assert not signup.mailbox_in_use("o'brien_x@outlook.com")
+
+
+def test_an_international_domain_matches_either_spelling():
+    UserFactory(email="ann@bücher.de")
+    assert signup.mailbox_in_use("ann@xn--bcher-kva.de")
+    UserFactory(email="lee@xn--bcher-kva.de")
+    assert signup.mailbox_in_use("lee@Bücher.de")
+
+
+# --- the address checks wait for the bot check ----------------------------------
+
+
+@pytest.mark.parametrize("email", ["someone@mailinator.com", "ann.lee@gmail.com"])
+@pytest.mark.parametrize("token", [None, "bad-token"])
+def test_without_a_passing_check_only_the_bot_check_answers(email, token):
+    UserFactory(email="annlee@gmail.com")
+    failing = {"success": False, "error-codes": ["invalid-input-response"]}
+    with (
+        _siteverify(failing),
+        mock.patch.object(signup, "mailbox_in_use") as in_use,
+        mock.patch.object(signup, "is_disposable") as disposable,
+    ):
+        response = _signup(email, token=token)
+
+    form = response.context["form"]
+    assert list(form.errors) == ["__all__"]
+    assert "bot check" in form.non_field_errors()[0]
+    in_use.assert_not_called()
+    disposable.assert_not_called()
+
+
+def test_a_domain_with_no_ascii_form_is_an_invalid_address_not_an_error():
+    with pytest.raises(signup.InvalidAddress):
+        signup.is_disposable("a@\U0001f62d.com")
+    with pytest.raises(signup.InvalidAddress):
+        signup.mailbox_in_use("a@exa mple.com")
+
+    # Should one reach the form, it is a field error, not a server error.
+    with (
+        _pass(),
+        mock.patch.object(
+            signup, "is_disposable", side_effect=signup.InvalidAddress("x")
+        ),
+    ):
+        response = _signup("maya@example.com")
+
+    assert response.status_code == 200
+    assert _errors(response) == [str(signup.EmailValidator.message)]
+    assert not User.objects.exists()
 
 
 # --- disposable domains --------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    "email", ["someone@mailinator.com", "someone@inbox.mailinator.com"]
+    "email",
+    [
+        "someone@mailinator.com",
+        "someone@inbox.mailinator.com",
+        # The Unicode spelling of a listed punycode domain.
+        "someone@\u96e8\u4e91.com",
+    ],
 )
 def test_a_listed_throwaway_domain_is_refused_politely(email):
     with _pass():
@@ -323,7 +392,7 @@ def test_a_bare_top_level_domain_can_never_be_blocked(settings):
 
 def test_production_sign_up_limit_counts_each_visitor(settings):
     settings.ALLAUTH_TRUSTED_CLIENT_IP_HEADER = "X-Real-IP"
-    assert settings.ACCOUNT_RATE_LIMITS["signup"] == "10/h/ip,20/d/ip"
+    assert settings.ACCOUNT_RATE_LIMITS["signup"] == "20/h/ip,60/d/ip"
     # The sign-in limit is unchanged.
     assert settings.ACCOUNT_RATE_LIMITS["login_failed"] == "9/10m/ip,5/5m/key"
 
@@ -336,11 +405,13 @@ def test_production_sign_up_limit_counts_each_visitor(settings):
             HTTP_X_FORWARDED_FOR=f"198.51.100.{n}",
         )
 
-    codes = [attempt("203.0.113.7", n).status_code for n in range(11)]
-    assert codes == [200] * 10 + [429]
+    codes = [attempt("203.0.113.7", n).status_code for n in range(21)]
+    assert codes == [200] * 20 + [429]
 
-    refused = attempt("203.0.113.7", 99)
-    assert "Too many attempts" in refused.content.decode()
+    refused = attempt("203.0.113.7", 99).content.decode()
+    assert "Too many attempts" in refused
+    assert "continue with Google" in refused
+    assert reverse("account_login") in refused
     assert attempt("203.0.113.8", 0).status_code == 200
 
 
@@ -374,3 +445,100 @@ def test_google_sign_up_is_unaffected(rf, email):
 
     assert User.objects.filter(email=email).exists()
     post.assert_not_called()
+
+
+# --- password reset finds the account by mailbox -------------------------------
+
+RESET_LINK = "/accounts/password/reset/key/"
+
+
+def _reset(email):
+    return Client().post(reverse("account_reset_password"), {"email": email})
+
+
+def _sent():
+    """(recipient, is a reset link) for each message sent."""
+    return [(m.to, RESET_LINK in m.body) for m in mail.outbox]
+
+
+@pytest.mark.parametrize("typed", ["ann@outlook.com", "Ann+Other@Outlook.com"])
+def test_a_plus_variant_account_is_reset_at_its_own_address(typed):
+    with _pass():
+        assert _signup("ann+shop@outlook.com").status_code == 302
+    mail.outbox.clear()
+
+    response = _reset(typed)
+
+    assert response.status_code == 302
+    assert _sent() == [(["ann+shop@outlook.com"], True)]
+
+
+def test_an_unverified_dotted_variant_cannot_lock_out_the_mailbox_owner():
+    squatter = UserFactory(email="v.i.c.t.i.m@gmail.com")
+    EmailAddress.objects.create(
+        user=squatter, email="v.i.c.t.i.m@gmail.com", primary=True, verified=False
+    )
+    # The owner is refused at sign-up...
+    with _pass():
+        assert _errors(_signup("victim@gmail.com")) == [EMAIL_TAKEN]
+
+    # ...and the reset mail reaches their inbox, at the address on file.
+    response = _reset("victim@gmail.com")
+
+    assert response.status_code == 302
+    assert _sent() == [(["v.i.c.t.i.m@gmail.com"], True)]
+    link = next(line for line in mail.outbox[0].body.splitlines() if RESET_LINK in line)
+    page = Client().get(link.strip(), follow=True)
+    assert page.status_code == 200
+    assert "Bad Token" not in page.content.decode()
+    assert 'name="password1"' in page.content.decode()
+
+
+def test_every_account_of_the_mailbox_gets_its_own_mail():
+    UserFactory(email="ann+a@icloud.com")
+    UserFactory(email="ann+b@icloud.com")
+
+    _reset("ann@icloud.com")
+
+    assert sorted(_sent()) == [
+        (["ann+a@icloud.com"], True),
+        (["ann+b@icloud.com"], True),
+    ]
+
+
+def test_an_exact_match_is_unchanged():
+    UserFactory(email="ann@outlook.com")
+    UserFactory(email="ann+x@outlook.com")
+
+    _reset("ann@outlook.com")
+
+    assert _sent() == [(["ann@outlook.com"], True)]
+
+
+@pytest.mark.parametrize(
+    "existing, typed",
+    [
+        (None, "nobody@example.com"),
+        # Not a known sub-addressing provider: a different mailbox.
+        ("ann@example.com", "ann+x@example.com"),
+        # Inactive accounts are never mailed, as in allauth.
+        ("inactive", "ann@outlook.com"),
+    ],
+)
+def test_no_match_behaves_as_before(existing, typed):
+    if existing == "inactive":
+        UserFactory(email="ann+x@outlook.com", is_active=False)
+    elif existing:
+        UserFactory(email=existing)
+    known = UserFactory(email="known@example.com")
+
+    unknown_response = _reset(typed)
+    unknown_mail = _sent()
+    mail.outbox.clear()
+    known_response = _reset(known.email)
+
+    # The same page either way, and allauth's own "no account" mail to the
+    # typed address.
+    assert unknown_response.status_code == known_response.status_code == 302
+    assert unknown_response.url == known_response.url
+    assert unknown_mail == [([typed], False)]

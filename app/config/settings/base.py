@@ -269,7 +269,12 @@ ACCOUNT_SIGNUP_FORM_CLASS = "store_project.users.forms.SignupForm"
 # The email-and-password form only: Turnstile, disposable domains, and one
 # account per mailbox (store_project.users.signup). Google sign-up uses
 # allauth's social form, which this does not touch.
-ACCOUNT_FORMS = {"signup": "store_project.users.signup.AccountSignupForm"}
+# reset_password: also finds an account by the same mailbox when no account has
+# the exact address, so anyone the sign-up form refuses can still get in.
+ACCOUNT_FORMS = {
+    "signup": "store_project.users.signup.AccountSignupForm",
+    "reset_password": "store_project.users.signup.AccountResetPasswordForm",
+}
 ACCOUNT_UNIQUE_EMAIL = True
 ACCOUNT_SESSION_REMEMBER = True
 ACCOUNT_EMAIL_CONFIRMATION_EXPIRE_DAYS = 7
@@ -288,11 +293,12 @@ NEW_PASSWORD_NOTICE = os.environ.get("NEW_PASSWORD_NOTICE", "true").lower() in (
 )
 # signup: every sign-up POST from one address counts, including ones sent back
 # for a typo or a weak password, so the hourly figure leaves room for a person
-# who needs several tries, or a few people on one network (a gym's wifi). The
+# who needs several tries, or a group signing up on one network (a gym's wifi). The
 # daily figure caps a slow, steady stream from one address. IPv6 counts per /64.
+# A limit hit renders templates/429.html (also used by the other allauth limits).
 ACCOUNT_RATE_LIMITS = {
     "login_failed": "9/10m/ip,5/5m/key",
-    "signup": "10/h/ip,20/d/ip",
+    "signup": "20/h/ip,60/d/ip",
 }
 SOCIALACCOUNT_QUERY_EMAIL = True
 SOCIALACCOUNT_EMAIL_REQUIRED = True
@@ -602,6 +608,41 @@ SIGNUP_BLOCKED_EMAIL_DOMAINS = os.environ.get(
 SIGNUP_ALLOWED_EMAIL_DOMAINS = os.environ.get(
     "SIGNUP_ALLOWED_EMAIL_DOMAINS", ""
 ).split()
+
+# Mail providers that deliver name+tag@ to name@ (Gmail and Googlemail are
+# always included). At these, a +tag variant of an existing account's address
+# counts as the same mailbox at sign-up and at password reset; anywhere else
+# name+tag@ may be someone else. Add more, space-separated, with
+# SUBADDRESS_EMAIL_DOMAINS_EXTRA. See store_project.users.signup.
+SUBADDRESS_EMAIL_DOMAINS = [
+    # Microsoft
+    "outlook.com",
+    "hotmail.com",
+    "live.com",
+    "msn.com",
+    # Apple
+    "icloud.com",
+    "me.com",
+    "mac.com",
+    # Fastmail
+    "fastmail.com",
+    "fastmail.fm",
+    # Proton
+    "proton.me",
+    "protonmail.com",
+    "protonmail.ch",
+    "pm.me",
+    # Mail.ru
+    "mail.ru",
+    "inbox.ru",
+    "list.ru",
+    "bk.ru",
+    # Yandex
+    "yandex.ru",
+    "yandex.com",
+    "ya.ru",
+    *os.environ.get("SUBADDRESS_EMAIL_DOMAINS_EXTRA", "").split(),
+]
 
 # Cache
 

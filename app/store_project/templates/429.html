@@ -7,6 +7,11 @@
 {% block content %}
   <h1>{% trans "Too many attempts" %}</h1>
 
-  <p>{% trans "We've had several tries from your connection in a short time, so we're pausing this one. Please wait a while and try again." %}</p>
+  <p>{% trans "We've had a lot of tries from your connection in a short time, so we've paused this one. Please wait a while and try again." %}</p>
+
+  <p>
+    {% trans "If you were signing in or creating an account, you can still continue with Google from the" %}
+    <a href="{% url 'account_login' %}">{% trans "sign-in page" %}</a>.
+  </p>
 
 {% endblock content %}
