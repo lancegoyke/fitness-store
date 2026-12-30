@@ -144,6 +144,7 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "store_project.users.staff_passkey.StaffPasskeyMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
+    "store_project.meso.demo_accounts.DemoAccountMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 
@@ -397,6 +398,11 @@ MESO_MARGIN_ALERT_THRESHOLD = os.environ.get("MESO_MARGIN_ALERT_THRESHOLD") or "
 # as it; this is how long the account (and its data) lives before the Phase 2
 # expiry sweep reaps it. See docs/meso/public-sandbox-demo-plan.md.
 MESO_SANDBOX_TTL_HOURS = int(os.environ.get("MESO_SANDBOX_TTL_HOURS", "48"))
+# ...and how long one lasts if nothing happens after the page it opens on. That
+# page reports in from the browser, so a person's demo gets the full lifetime.
+MESO_SANDBOX_UNOPENED_TTL_HOURS = int(
+    os.environ.get("MESO_SANDBOX_UNOPENED_TTL_HOURS", "2")
+)
 # 24h settle sweep (5b, meso/settle.py): how long a PENDING SessionLog with at
 # least one logged set (typed or structured) sits with no athlete activity
 # before the hourly sweep promotes it to DONE. See SessionLog.last_activity_at.

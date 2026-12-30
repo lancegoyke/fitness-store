@@ -10,7 +10,9 @@ the built ``EmailMessage``/``EmailMultiAlternatives`` before its caller
 """
 
 from allauth.account.adapter import DefaultAccountAdapter
+from allauth.core.exceptions import ImmediateHttpResponse
 from allauth.socialaccount.adapter import DefaultSocialAccountAdapter
+from allauth.socialaccount.providers.base.constants import AuthProcess
 from django.urls import reverse
 
 from store_project.meso.names import clean_name
@@ -99,8 +101,14 @@ class SocialAccountAdapter(DefaultSocialAccountAdapter):
 
     def pre_social_login(self, request, sociallogin):
         # Imported here: it needs models, and allauth loads this module early.
+        from store_project.meso import demo_accounts
+        from store_project.meso.sandbox import is_sandbox
         from store_project.users.google_link import handle_existing_account
 
+        if sociallogin.state.get("process") == AuthProcess.CONNECT and is_sandbox(
+            request.user
+        ):
+            raise ImmediateHttpResponse(demo_accounts.refuse(request))
         super().pre_social_login(request, sociallogin)
         handle_existing_account(request, sociallogin)
 

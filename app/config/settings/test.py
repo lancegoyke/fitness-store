@@ -239,5 +239,6 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "store_project.users.staff_passkey.StaffPasskeyMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
+    "store_project.meso.demo_accounts.DemoAccountMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]

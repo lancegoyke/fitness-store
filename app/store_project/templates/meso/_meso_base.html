@@ -127,6 +127,17 @@
       {% block content %}{% endblock %}
     </div>
     {% include "meso/_tour.html" %}
+    {% if is_sandbox and request.session.meso_demo_unopened %}
+      {# Tells the server a browser is showing this new demo, so it keeps its full lifetime. #}
+      <script>
+        fetch("{% url 'meso:demo_opened' %}", {
+          method: "POST",
+          credentials: "same-origin",
+          keepalive: true,
+          headers: { "X-CSRFToken": "{{ csrf_token }}" },
+        }).catch(() => {});
+      </script>
+    {% endif %}
     {% block scripts %}{% endblock %}
   </body>
 </html>
