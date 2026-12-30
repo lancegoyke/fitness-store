@@ -24,6 +24,17 @@ Phase 3 (carry-over at signup, S6) remains deferred.
 - Crawler hardening: `X-Robots-Tag: noindex` on every `sandbox_enter` response
   + `Disallow: /meso/demo/` in `robots.txt` (a GET that mints DB rows must not
   be crawled).
+- What starts a demo: only a page visit by a browser. Clients that name
+  themselves as crawlers or scripts get the landing page; prefetches and embedded
+  requests (image, frame, script) get a 403. Links to the demo are `nofollow`.
+- Lifetime: a new demo gets `MESO_SANDBOX_UNOPENED_TTL_HOURS=2`. The page it opens
+  on posts to `meso:demo_opened`, which raises it to the full
+  `MESO_SANDBOX_TTL_HOURS`; without JavaScript, the next page load does.
+- A demo account is not a sign-up (`meso/demo_accounts.py`): it can't reach the
+  `/accounts/` settings pages, connect a Google login, start a store checkout or
+  post a challenge score. New `/accounts/` pages are refused unless listed there.
+- The admin's user list hides demo accounts unless its "demo accounts" filter is
+  switched to Show, where they are marked.
 
 ## Why
 

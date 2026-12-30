@@ -146,13 +146,20 @@ class TestCreateSandbox:
         user = sandbox.create_sandbox()
         assert CoachProfile.objects.filter(user=user).exists()
 
-    def test_creates_a_sandbox_session_with_ttl_expiry(self, settings):
-        settings.MESO_SANDBOX_TTL_HOURS = 48
+    def test_starts_with_the_unopened_lifetime(self, settings):
+        settings.MESO_SANDBOX_UNOPENED_TTL_HOURS = 2
         before = timezone.now()
         user = sandbox.create_sandbox()
         session = SandboxSession.objects.get(user=user)
-        assert session.expires_at - before >= timezone.timedelta(hours=47, minutes=59)
-        assert session.expires_at - before <= timezone.timedelta(hours=48, minutes=1)
+        assert session.expires_at - before >= timezone.timedelta(hours=1, minutes=59)
+        assert session.expires_at - before <= timezone.timedelta(hours=2, minutes=1)
+
+    def test_unopened_lifetime_never_exceeds_the_full_one(self, settings):
+        settings.MESO_SANDBOX_UNOPENED_TTL_HOURS = 9
+        settings.MESO_SANDBOX_TTL_HOURS = 1
+        user = sandbox.create_sandbox()
+        session = SandboxSession.objects.get(user=user)
+        assert session.expires_at - timezone.now() <= timezone.timedelta(hours=1)
 
     def test_records_source_ip(self):
         user = sandbox.create_sandbox(source_ip="203.0.113.9")
@@ -281,9 +288,10 @@ class TestSandboxEnterView:
         assert body.lower().count("live demo") == 1  # the banner, not also a flash
         assert "keep your work" not in body
 
-    def test_expiry_is_about_48_hours_out(self, client):
+    def test_expiry_is_about_48_hours_out_once_opened(self, client):
         before = timezone.now()
-        client.get(reverse("meso:sandbox_enter"))
+        client.get(reverse("meso:sandbox_enter"), follow=True)
+        client.post(reverse("meso:demo_opened"))
         session = SandboxSession.objects.get(user_id=client.session["_auth_user_id"])
         assert session.expires_at - before >= timezone.timedelta(hours=47, minutes=59)
         assert session.expires_at - before <= timezone.timedelta(hours=48, minutes=1)
@@ -948,7 +956,7 @@ class TestExpireSandboxes:
         assert SessionLog.objects.count() == 0
 
     def test_unexpired_sandbox_is_untouched(self):
-        user = sandbox.create_sandbox()  # expires 48h out
+        user = sandbox.create_sandbox()  # not expired yet
 
         reaped = sandbox.expire_sandboxes()
 
@@ -974,7 +982,7 @@ class TestExpireSandboxes:
         assert list(demo._demo_athletes(coach))  # all five athlete users intact
 
     def test_now_parameter_moves_the_cutoff(self):
-        user = sandbox.create_sandbox()  # expires 48h out
+        user = sandbox.create_sandbox()  # not expired yet
 
         reaped = sandbox.expire_sandboxes(
             now=timezone.now() + timezone.timedelta(hours=49)

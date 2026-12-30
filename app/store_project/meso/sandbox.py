@@ -13,18 +13,24 @@ the expiry sweep that reaps a sandbox after its TTL. See
 """
 
 import logging
+import re
 from datetime import timedelta
 from uuid import uuid4
 
 from django.conf import settings
 from django.db import connection
 from django.db import transaction
+from django.db.models import Exists
+from django.db.models import F
+from django.db.models import OuterRef
+from django.db.models import Q
 from django.utils import timezone
 
 from store_project.users.models import User
 
 from . import demo
 from . import tour
+from .models import CoachAthlete
 from .models import CoachProfile
 from .models import SandboxSession
 
@@ -52,6 +58,54 @@ def is_sandbox(user):
     if user is None or not getattr(user, "is_authenticated", False):
         return False
     return SandboxSession.objects.filter(user=user).exists()
+
+
+def demo_account_q():
+    """Matches the accounts the demo made: sandbox coaches and demo athletes.
+
+    Goes by the rows the demo writes, never by the address, which anyone could
+    type at sign-up. Staff are never matched, so filtering demo accounts out of
+    a list cannot hide a privileged one.
+    """
+    return Q(is_staff=False, is_superuser=False) & (
+        Exists(SandboxSession.objects.filter(user=OuterRef("pk")))
+        | Exists(CoachAthlete.objects.filter(athlete=OuterRef("pk"), is_demo=True))
+    )
+
+
+#: Clients that say they are not a person's browser: crawlers, link previews,
+#: scripts and headless browsers. "Cubot" is a make of phone.
+_AUTOMATED_AGENT = re.compile(
+    r"(?<!cu)bot|crawl|spider|slurp|scrap|archiver|bingpreview|headless"
+    r"|lighthouse|facebookexternalhit|facebookcatalog|meta-external|^whatsapp/"
+    r"|google-inspectiontool|googleother|mediapartners|feedfetcher|barkrowler"
+    r"|python|curl/|wget|httpx|aiohttp|okhttp|go-http-client|java/|libwww|axios"
+    r"|node-fetch|undici|phantomjs|^ruby|^php|^mozilla/5\.0$",
+    re.IGNORECASE,
+)
+
+
+def is_automated(request):
+    """Whether the client names itself as something other than a browser."""
+    agent = request.headers.get("user-agent", "").strip()
+    return bool(_AUTOMATED_AGENT.search(agent))
+
+
+def is_page_visit(request):
+    """Whether the browser is opening this address as a page, right now.
+
+    False for a prefetch (nobody has clicked yet) and for a page that embeds
+    the address as an image, frame or script: the browser then sends no session
+    cookie, so even a signed-in visitor would look new. Browsers that don't
+    send these headers are taken to be visiting.
+    """
+    purpose = request.headers.get("sec-purpose") or request.headers.get("purpose") or ""
+    if "prefetch" in purpose.lower():
+        return False
+    if request.headers.get("sec-fetch-mode", "navigate") != "navigate":
+        return False
+    # A service worker passing a page visit on sends "empty" here.
+    return request.headers.get("sec-fetch-dest", "document") in ("document", "empty")
 
 
 def create_sandbox(*, source_ip=None):
@@ -83,6 +137,11 @@ def create_sandbox(*, source_ip=None):
 
 
 def _create_sandbox_locked(source_ip):
+    # Short until ``mark_opened``: most of what starts a demo and then does
+    # nothing at all is not a person.
+    lifetime = min(
+        settings.MESO_SANDBOX_UNOPENED_TTL_HOURS, settings.MESO_SANDBOX_TTL_HOURS
+    )
     email = f"{uuid4().hex}@{SANDBOX_EMAIL_DOMAIN}"
     user = User.objects.create(email=email, username=email, name="Demo Coach")
     user.set_unusable_password()
@@ -90,13 +149,24 @@ def _create_sandbox_locked(source_ip):
     profile, _ = CoachProfile.objects.get_or_create(user=user)
     SandboxSession.objects.create(
         user=user,
-        expires_at=timezone.now() + timedelta(hours=settings.MESO_SANDBOX_TTL_HOURS),
+        expires_at=timezone.now() + timedelta(hours=lifetime),
         source_ip=source_ip,
     )
     demo.load_demo(user)
     tour.start_tour(profile)
     tour.record_started(user, "sandbox")
     return user
+
+
+def mark_opened(user):
+    """Give a demo its full lifetime, counted from when it was started.
+
+    One that has already lapsed stays lapsed, so the sweep below never finds a
+    row it is deleting brought back to life.
+    """
+    SandboxSession.objects.filter(user=user, expires_at__gt=timezone.now()).update(
+        expires_at=F("created") + timedelta(hours=settings.MESO_SANDBOX_TTL_HOURS)
+    )
 
 
 def expire_sandboxes(now=None):

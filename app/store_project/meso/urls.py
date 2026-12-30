@@ -167,6 +167,7 @@ urlpatterns = [
     # Public, no-signup ephemeral sandbox (issue #389, Phase 1): the entry point
     # that mints/logs in a throwaway coach.
     path("demo/", views.sandbox_enter, name="sandbox_enter"),
+    path("demo/opened/", views.demo_opened, name="demo_opened"),
     # One-click coach demo (first-time-UX Phase 2, Q3): load / remove a populated,
     # coach-scoped demo workspace.
     path("demo/load/", views.demo_load, name="demo_load"),

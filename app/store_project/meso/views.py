@@ -62,6 +62,7 @@ from store_project.users.staff_passkey import staff_surface_allowed
 
 from . import adherence as meso_adherence
 from . import demo as meso_demo
+from . import demo_accounts
 from . import one_rm as meso_one_rm
 from . import parsing
 from . import presenters
@@ -1641,6 +1642,10 @@ def sandbox_enter(request):
     cache-counted). A bounded visitor gets a friendly flash and the landing
     page — no rows created. Every response carries ``X-Robots-Tag: noindex``:
     a GET that mints DB rows must not be crawled repeatedly.
+
+    Only a page visit by a browser starts a demo. A client that names itself as
+    a crawler or script gets the landing page; a prefetch or an embedded request
+    gets a 403, which a browser discards, so the click that follows still works.
     """
 
     def _noindex(response):
@@ -1648,6 +1653,10 @@ def sandbox_enter(request):
         return response
 
     if request.user.is_authenticated:
+        return _noindex(redirect("meso:roster"))
+    if not meso_sandbox.is_page_visit(request):
+        return _noindex(HttpResponseForbidden())
+    if meso_sandbox.is_automated(request):
         return _noindex(redirect("meso:roster"))
     busy = "The demo is busy right now — please try again in a little while."
     # Cheap unlocked pre-check; the authoritative cap is re-checked under the
@@ -1663,12 +1672,23 @@ def sandbox_enter(request):
     # Two auth backends are configured (ModelBackend + allauth) — login() can't
     # infer which one, so it must be named explicitly.
     login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+    request.session[demo_accounts.UNOPENED_KEY] = "new"
     # No welcome flash: the persistent sandbox banner (_meso_base.html) already
     # says "You're in a live demo" on every screen, so a flash on entry only
     # duplicated it on the roster (issue #425). Carry-over at signup is deferred
     # (S6) — a new account starts a fresh workspace, and neither surface promises
     # kept work.
     return _noindex(redirect("meso:roster"))
+
+
+@login_required
+@require_POST
+def demo_opened(request):
+    """Posted by the page a new demo opens on, to say a browser is showing it.
+
+    ``DemoAccountMiddleware`` has already recorded it by the time this runs.
+    """
+    return HttpResponse(status=204)
 
 
 #: Per-segment success flash, keyed the same as ``meso_demo.SEGMENTS``.
