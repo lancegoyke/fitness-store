@@ -177,10 +177,11 @@ def _only_the_mailbox_opens(user, email: str) -> bool:
 @transaction.atomic
 def _link(request, sociallogin, user_pk, email: str) -> bool:
     """Link the login to the account if that is safe. Returns whether it did."""
-    # The full lock, not ``no_key``: it also holds off, until commit, rows that
-    # point at the account. The checks come after it, so they see everything
-    # committed before it was granted; ``_refuse_if_linked_meanwhile`` handles a
-    # row that was waiting for it.
+    # The checks come after the lock, so they see everything committed before it
+    # was granted. The lock does not hold off a row being added in another
+    # transaction: Django's foreign keys are deferred on PostgreSQL, so an insert
+    # locks the account only at its own commit. What makes the two wait for each
+    # other is that ``_refuse_if_linked_meanwhile`` locks the account as well.
     user = get_user_model().objects.select_for_update().get(pk=user_pk)
     if not _only_the_mailbox_opens(user, email):
         return False
@@ -216,9 +217,13 @@ def _refuse_if_linked_meanwhile(sender, instance, created, raw=False, **kwargs):
 
     A request that began before the link holds the account as it was then, with
     its old password value, and may save a passkey (say) after the link's checks.
-    Reading the current value under a lock waits for a link in progress. If the
-    value changed, the row goes and the request is refused. If this gets the lock
-    first, the link waits, sees the row, and refuses instead.
+    Reading the current value under a lock is what makes this and a link wait for
+    each other; the insert alone would not. If the link was first, the value has
+    changed: the row goes and the request is refused. If this gets the lock first,
+    the link waits, sees the row, and refuses instead.
+
+    This relies on the row being created with the user object the request loaded:
+    one created by ``user_id`` alone would load the current value and always pass.
 
     Outside a transaction the row exists for the instant before it is removed. If
     it is a passkey, the owner's sign-in may ask for it once; trying again works.
