@@ -105,8 +105,13 @@ account_signup = SignupView.as_view()
 
 @never_cache
 def social_existing_account(request):
-    """Google gave an address that already has an account (see ``google_link``)."""
-    existing = request.session.get(EXISTING_ACCOUNT_KEY)
+    """Google gave an address that already has an account (see ``google_link``).
+
+    Shown once: the next visitor on this browser must not see the address.
+    """
+    existing = request.session.pop(EXISTING_ACCOUNT_KEY, None)
     if not existing:
+        if request.user.is_authenticated:
+            return redirect("socialaccount_connections")
         return redirect("account_login")
     return render(request, "socialaccount/existing_account.html", existing)

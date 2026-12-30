@@ -60,6 +60,13 @@ class AccountAdapter(DefaultAccountAdapter):
         tag_kind(message, kind_for_template_prefix(template_prefix))
         return message
 
+    def login(self, request, user):
+        from store_project.users.google_link import SESSION_KEY
+
+        super().login(request, user)
+        # Left by an earlier Google attempt, perhaps somebody else's.
+        request.session.pop(SESSION_KEY, None)
+
     def get_login_redirect_url(self, request):
         from store_project.meso.models import CoachAthlete
         from store_project.meso.models import CoachProfile

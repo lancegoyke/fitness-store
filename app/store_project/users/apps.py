@@ -13,7 +13,9 @@ class UsersConfig(AppConfig):
             pass
 
         from store_project.users import account_admins
+        from store_project.users import google_link
         from store_project.users import task_guard
 
         account_admins.install()
+        google_link.install()
         task_guard.install()
