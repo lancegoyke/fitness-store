@@ -34,7 +34,11 @@ def test_signup_carries_coach_plan_intent(client, plan):
 
     response = client.post(
         f"{reverse('account_signup')}?next={quote(become_url)}",
-        {"email": f"{plan}@example.com", "password1": "safe password 123"},
+        {
+            "email": f"{plan}@example.com",
+            "password1": "safe password 123",
+            "cf-turnstile-response": "a-token",
+        },
         follow=True,
     )
 

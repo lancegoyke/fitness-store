@@ -35,6 +35,7 @@ def test_signup_name_is_optional_and_persists(client, name):
             "name": name,
             "email": email,
             "password1": "a very unguessable pw 42",
+            "cf-turnstile-response": "a-token",
         },
     )
     assert response.status_code == 302

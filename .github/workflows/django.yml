@@ -227,6 +227,8 @@ jobs:
       # PostgreSQL refuses (nullable outer join) is invisible on SQLite.
       # test_connector_oauth_nul: a NUL byte in an OAuth parameter is a
       # DataError on Postgres only (SQLite stores it).
+      # test_signup_checks: the same-mailbox lookup is a regex that must read the
+      # same on Postgres as on SQLite.
       # Add a new Postgres-only file here in the same commit that creates it.
       - name: Run the PostgreSQL-only tests
         run: |
@@ -258,4 +260,5 @@ jobs:
             app/store_project/meso/tests/test_coach_logs_709.py \
             app/store_project/meso/tests/test_live_sync_postgres.py \
             app/store_project/meso/tests/test_training_log_700.py \
-            app/store_project/meso/tests/test_connector_oauth_nul.py
+            app/store_project/meso/tests/test_connector_oauth_nul.py \
+            app/store_project/users/tests/test_signup_checks.py

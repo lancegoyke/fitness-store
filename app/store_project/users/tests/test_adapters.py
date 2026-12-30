@@ -71,7 +71,11 @@ class TestRealSendPaths:
 
         client.post(
             reverse("account_signup"),
-            {"email": "newuser@example.com", "password1": "a very unguessable pw 42"},
+            {
+                "email": "newuser@example.com",
+                "password1": "a very unguessable pw 42",
+                "cf-turnstile-response": "a-token",
+            },
         )
 
         assert len(mail.outbox) == 1

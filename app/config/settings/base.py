@@ -266,6 +266,15 @@ ACCOUNT_ADAPTER = "store_project.users.adapters.AccountAdapter"
 ACCOUNT_LOGIN_METHODS = {"email"}
 ACCOUNT_SIGNUP_FIELDS = ["email*", "password1*"]
 ACCOUNT_SIGNUP_FORM_CLASS = "store_project.users.forms.SignupForm"
+# The email-and-password form only: Turnstile, disposable domains, and one
+# account per mailbox (store_project.users.signup). Google sign-up uses
+# allauth's social form, which this does not touch.
+# reset_password: also finds an account by the same mailbox when no account has
+# the exact address, so anyone the sign-up form refuses can still get in.
+ACCOUNT_FORMS = {
+    "signup": "store_project.users.signup.AccountSignupForm",
+    "reset_password": "store_project.users.signup.AccountResetPasswordForm",
+}
 ACCOUNT_UNIQUE_EMAIL = True
 ACCOUNT_SESSION_REMEMBER = True
 ACCOUNT_EMAIL_CONFIRMATION_EXPIRE_DAYS = 7
@@ -282,7 +291,15 @@ NEW_PASSWORD_NOTICE = os.environ.get("NEW_PASSWORD_NOTICE", "true").lower() in (
     "true",
     "yes",
 )
-ACCOUNT_RATE_LIMITS = {"login_failed": "9/10m/ip,5/5m/key"}
+# signup: every sign-up POST from one address counts, including ones sent back
+# for a typo or a weak password, so the hourly figure leaves room for a person
+# who needs several tries, or a group signing up on one network (a gym's wifi). The
+# daily figure caps a slow, steady stream from one address. IPv6 counts per /64.
+# A limit hit renders templates/429.html (also used by the other allauth limits).
+ACCOUNT_RATE_LIMITS = {
+    "login_failed": "9/10m/ip,5/5m/key",
+    "signup": "20/h/ip,60/d/ip",
+}
 SOCIALACCOUNT_QUERY_EMAIL = True
 SOCIALACCOUNT_EMAIL_REQUIRED = True
 SOCIALACCOUNT_STORE_TOKENS = False
@@ -541,13 +558,14 @@ OAUTH2_PROVIDER = {
     ),
 }
 
-# Cloudflare Turnstile (contact form bot protection)
+# Cloudflare Turnstile (contact and sign-up form bot protection)
 # ------------------------------------------------------------------------------
 # Replaces Google reCAPTCHA v2, whose checkbox is now solved in bulk for a
 # fraction of a cent. Keys come from the Turnstile dashboard:
 # https://dash.cloudflare.com/?to=/:account/turnstile
 #
-# The site key is public -- it ships in the HTML of the contact page. The secret
+# The site key is public -- it ships in the HTML of the contact and sign-up
+# pages. The secret
 # key must only ever come from the environment. Verification fails closed when
 # it is unset, so a misconfigured deploy rejects submissions rather than
 # accepting everything (see store_project.pages.turnstile).
@@ -563,6 +581,8 @@ TURNSTILE_ENDPOINT = (
 # The action the widget stamps onto its token (``data-action`` in contact.html),
 # echoed back by siteverify so a token minted elsewhere cannot be replayed here.
 TURNSTILE_ACTION = "contact"
+# Same, for the sign-up form (data-action in account/signup.html).
+TURNSTILE_SIGNUP_ACTION = "signup"
 
 # Hostnames a challenge may legitimately have been served from. The sitekey is
 # public, so anyone can embed the widget on their own page and farm solves --
@@ -574,6 +594,55 @@ TURNSTILE_ALLOWED_HOSTNAMES = [
     for hostname in os.environ.get("TURNSTILE_ALLOWED_HOSTNAMES", "").split(" ")
     if hostname
 ] or [host for host in ALLOWED_HOSTS if host != "*"]
+
+# Disposable-mail domains refused at sign-up
+# ------------------------------------------------------------------------------
+# The list itself comes from the disposable-email-domains package (refresh it
+# with `uv lock --upgrade-package disposable-email-domains`). These two
+# space-separated settings adjust it without a release: BLOCKED adds domains,
+# ALLOWED removes domains the list wrongly includes. Subdomains follow their
+# parent. See store_project.users.signup.
+SIGNUP_BLOCKED_EMAIL_DOMAINS = os.environ.get(
+    "SIGNUP_BLOCKED_EMAIL_DOMAINS", ""
+).split()
+SIGNUP_ALLOWED_EMAIL_DOMAINS = os.environ.get(
+    "SIGNUP_ALLOWED_EMAIL_DOMAINS", ""
+).split()
+
+# Mail providers that deliver name+tag@ to name@ (Gmail and Googlemail are
+# always included). At these, a +tag variant of an existing account's address
+# counts as the same mailbox at sign-up and at password reset; anywhere else
+# name+tag@ may be someone else. Add more, space-separated, with
+# SUBADDRESS_EMAIL_DOMAINS_EXTRA. See store_project.users.signup.
+SUBADDRESS_EMAIL_DOMAINS = [
+    # Microsoft
+    "outlook.com",
+    "hotmail.com",
+    "live.com",
+    "msn.com",
+    # Apple
+    "icloud.com",
+    "me.com",
+    "mac.com",
+    # Fastmail
+    "fastmail.com",
+    "fastmail.fm",
+    # Proton
+    "proton.me",
+    "protonmail.com",
+    "protonmail.ch",
+    "pm.me",
+    # Mail.ru
+    "mail.ru",
+    "inbox.ru",
+    "list.ru",
+    "bk.ru",
+    # Yandex
+    "yandex.ru",
+    "yandex.com",
+    "ya.ru",
+    *os.environ.get("SUBADDRESS_EMAIL_DOMAINS_EXTRA", "").split(),
+]
 
 # Cache
 

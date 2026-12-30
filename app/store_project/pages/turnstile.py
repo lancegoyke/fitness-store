@@ -16,10 +16,10 @@ Two checks beyond ``success`` matter here:
   their own page, farm solves there, and post the resulting tokens to us. Those
   tokens verify as ``success: true``. The hostname siteverify reports is what
   actually ties a token to this site, so a mismatch is rejected.
-* **action** -- the label the widget stamps on its token, so one minted for some
-  other surface cannot be replayed against the contact form. Checked only when
-  Cloudflare echoes a non-empty action, since it is absent for a widget that
-  does not set ``data-action``.
+* **action** -- the label the widget stamps on its token, so one minted for one
+  form (the contact form, sign-up) cannot be replayed against another. Checked
+  only when Cloudflare echoes a non-empty action, since it is absent for a
+  widget that does not set ``data-action``.
 
 Everything here fails closed. A missing secret, a network problem, or a reply
 that cannot be parsed all reject the submission rather than waving it through:
@@ -82,12 +82,16 @@ def _hostname_allowed(hostname: str) -> bool:
     return hostname in allowed
 
 
-def verify(token: str, *, remote_ip: str | None = None) -> TurnstileResult:
+def verify(
+    token: str, *, remote_ip: str | None = None, action: str | None = None
+) -> TurnstileResult:
     """Trade a widget token with Cloudflare for a pass/fail verdict.
 
     Args:
         token: the value the widget put in ``cf-turnstile-response``.
         remote_ip: the visitor's IP, sent as the optional ``remoteip``.
+        action: the ``data-action`` the form's widget sets. Defaults to
+            ``TURNSTILE_ACTION``, the contact form's.
 
     Returns:
         A :class:`TurnstileResult`. Never raises: every failure path, including
@@ -143,12 +147,13 @@ def verify(token: str, *, remote_ip: str | None = None) -> TurnstileResult:
         )
         return TurnstileResult(success=False, error_codes=[HOSTNAME_MISMATCH])
 
-    action = data.get("action") or ""
-    if action and action != settings.TURNSTILE_ACTION:
+    expected_action = action or settings.TURNSTILE_ACTION
+    echoed_action = data.get("action") or ""
+    if echoed_action and echoed_action != expected_action:
         logger.warning(
             "Rejected a Turnstile token minted for action %r, not %r.",
-            action,
-            settings.TURNSTILE_ACTION,
+            echoed_action,
+            expected_action,
         )
         return TurnstileResult(success=False, error_codes=[ACTION_MISMATCH])
 
