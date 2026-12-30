@@ -309,6 +309,8 @@ def _mailbox_reset_rates() -> str:
     per-IP part is left out: allauth has already counted this request against
     it.
     """
+    # If reset_password is ever configured without a /key part, this is empty
+    # and the mailbox limit is off.
     rates = account_settings.RATE_LIMITS.get("reset_password") or ""
     return ",".join(
         part.strip() for part in rates.split(",") if part.strip().endswith("/key")
@@ -329,8 +331,10 @@ class AccountResetPasswordForm(ResetPasswordForm):
     mailbox is a different typed address. So each request that reaches the
     fallback is also counted against the same per-address budget keyed on the
     mailbox, and past it gets allauth's own rate-limited response. It is counted
-    whether or not any account is found, so the limit reveals nothing.
-    Otherwise the page that follows is the same whatever is found.
+    whether or not the fallback finds an account. An address that an account
+    holds exactly never reaches the fallback: it is not counted against the
+    mailbox budget and keeps allauth's own per-address limit. Otherwise the
+    page that follows is the same whatever is found.
 
     Wired in through ``ACCOUNT_FORMS["reset_password"]``.
     """
