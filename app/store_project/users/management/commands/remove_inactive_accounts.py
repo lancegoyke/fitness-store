@@ -164,6 +164,15 @@ class Command(BaseCommand):
             action="store_true",
             help="Don't skip an account only because its name field is filled",
         )
+        parser.add_argument(
+            "--allow-later-sign-in",
+            action="store_true",
+            help=(
+                "Don't skip an account only because it signed in again after"
+                " joining. Every other check still applies. Meant for a short,"
+                " separately reviewed list of ids."
+            ),
+        )
         parser.add_argument("--apply", action="store_true", help="Remove the accounts")
 
     def handle(self, *args, **options):
@@ -236,7 +245,11 @@ class Command(BaseCommand):
         verified = {a.user_id for a in address_rows if a.verified}
         for user in users:
             reasons[user.pk] |= self.account_reasons(
-                user, verified, snapshot, options["allow_name"]
+                user,
+                verified,
+                snapshot,
+                allow_name=options["allow_name"],
+                allow_later_sign_in=options["allow_later_sign_in"],
             )
         related, permitted = self.with_related_rows(found)
         for pk in related:
@@ -287,7 +300,9 @@ class Command(BaseCommand):
                 self.stdout.write(f"Removed {model_label}: {n}")
         self.write_summary(len(pks))
 
-    def account_reasons(self, user, verified, snapshot, allow_name):
+    def account_reasons(
+        self, user, verified, snapshot, *, allow_name, allow_later_sign_in
+    ):
         found = set()
         if not user.is_active:
             found.add("deactivated")
@@ -299,7 +314,11 @@ class Command(BaseCommand):
             found.add("usable_password")
         if user.pk in verified:
             found.add("verified")
-        if user.last_login and user.last_login - user.date_joined > RETURN_WINDOW:
+        if (
+            user.last_login
+            and user.last_login - user.date_joined > RETURN_WINDOW
+            and not allow_later_sign_in
+        ):
             found.add("returned")
         if user.stripe_customer_id:
             found.add("stripe")
