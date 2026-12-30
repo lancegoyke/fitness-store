@@ -368,10 +368,10 @@ agent journey turns on the fake agent with pytest-django's `settings` fixture
 (`settings.MESO_AGENT_FAKE = True`). That changes settings for the whole
 process, so the `live_server` thread sees it too, and the test settings
 already run the agent inline. The test database is in-memory SQLite, and
-`live_server` shares its one connection across its request threads. Two
-requests at the same moment can collide there ("no such savepoint", a 500)
-even though Postgres handles them fine. A journey where the page sends two
-writes at once can fail for that reason alone.
+`live_server` shares its one connection across its request threads. Two views at
+once would corrupt each other's queries, so `conftest.py` runs them one at a
+time. That means the suite can't show a real race between requests; those tests
+belong with the PostgreSQL ones.
 
 **`data-testid` convention.** Kebab-case `<surface>-<thing>[-<action>]`, the
 same as the React designer island: `session-log`, `sub-line-input`,

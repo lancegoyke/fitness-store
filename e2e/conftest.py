@@ -9,6 +9,7 @@ doing.
 
 import json
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -16,6 +17,7 @@ from urllib.parse import urlsplit
 import pytest
 from django.conf import settings
 from django.core.cache import cache
+from django.core.handlers.wsgi import WSGIHandler
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
@@ -310,6 +312,29 @@ def shot(page, viewport, request):
 # ---------------------------------------------------------------------------
 # Isolation — mirrors app/store_project/conftest.py, which doesn't reach here
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _one_request_at_a_time():
+    """Run the live server's views one after another.
+
+    The test database is in-memory SQLite, and `live_server` answers each
+    request on its own thread over one shared connection. Two views at once
+    corrupt each other's queries: a row that exists comes back missing (a 404)
+    or a savepoint vanishes (a 500). A page that sends two requests together,
+    as the athlete's does on reconnecting, then failed now and again.
+    Production gives every request thread its own PostgreSQL connection.
+    """
+    lock = threading.Lock()
+    handle = WSGIHandler.__call__
+
+    def _handle_alone(self, environ, start_response):
+        with lock:
+            return handle(self, environ, start_response)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(WSGIHandler, "__call__", _handle_alone)
+        yield
 
 
 @pytest.fixture(autouse=True)
