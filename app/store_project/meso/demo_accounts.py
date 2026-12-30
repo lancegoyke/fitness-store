@@ -63,15 +63,13 @@ OPEN_POSTS = frozenset(
     {
         "admin_honeypot:login",  # it exists to record whoever tries it
         "exercises:search",  # a search; it changes nothing
+        "pages:contact",  # has its own human check and limit, for everyone
     }
 )
 
 #: Refused outside ``/meso/`` whatever the method.
 REFUSED_PAGES = frozenset(
     {
-        # Mails a copy to the address typed in. Refused on opening, so nobody
-        # writes a message that is then thrown away.
-        "pages:contact",
         # A GET that creates a customer and an order at Stripe; the purchase
         # would be deleted with the demo.
         "payments:stripe_create_checkout_session",
@@ -90,18 +88,14 @@ REFUSED_MESO_VIEWS = frozenset(
 )
 
 NEEDS_ACCOUNT = "That isn't part of the demo. Create a free account to use it."
-CONTACT_REFUSED = (
-    "The contact form isn't part of the demo. To use it, log out of the demo "
-    "first, or email me directly: lance [at] lancegoyke [dot] com"
-)
 
 #: Session key, set on entry and removed once the demo has been used.
 UNOPENED_KEY = "meso_demo_unopened"
 
 
-def refuse(request, message=NEEDS_ACCOUNT):
+def refuse(request):
     """Send a demo visitor back to the demo, saying why."""
-    messages.info(request, message)
+    messages.info(request, NEEDS_ACCOUNT)
     return redirect("meso:roster")
 
 
@@ -136,8 +130,6 @@ class DemoAccountMiddleware:
             "payments:stripe_create_checkout_session",
         ):  # called by script
             return JsonResponse({"error": NEEDS_ACCOUNT}, status=403)
-        if view_name == "pages:contact":
-            return refuse(request, CONTACT_REFUSED)
         return refuse(request)
 
     @staticmethod

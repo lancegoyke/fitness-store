@@ -6,6 +6,15 @@ from django.utils.translation import gettext_lazy as _
 
 User = get_user_model()
 
+# The admin's forms may set any address, including the ones the sign-up and
+# account pages refuse (``AccountAdapter.clean_email``).
+ADMIN_EMAIL_HELP = {
+    "email": _(
+        "An address ending in @sandbox.invalid makes this a demo account, which "
+        "can't buy or change its sign-in settings."
+    )
+}
+
 
 class SignupForm(django_forms.Form):
     """Optional account name collected by allauth's regular signup flow."""
@@ -24,6 +33,7 @@ class SignupForm(django_forms.Form):
 class UserChangeForm(forms.UserChangeForm):
     class Meta(forms.UserChangeForm.Meta):
         model = User
+        help_texts = ADMIN_EMAIL_HELP
 
 
 class UserCreationForm(forms.UserCreationForm):
@@ -40,6 +50,7 @@ class UserCreationForm(forms.UserCreationForm):
             "username",
             "email",
         )
+        help_texts = ADMIN_EMAIL_HELP
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

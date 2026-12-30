@@ -118,3 +118,19 @@ def test_an_unknown_choice_means_the_default(client, owner, real, demo_coach):
     assert changelist.full_result_count == 2
     choices = list(changelist.filter_specs[0].choices(changelist))
     assert [bool(choice["selected"]) for choice in choices] == [True, False, False]
+
+
+def test_the_admin_can_set_a_demo_address_and_is_told_what_it_does(client, real):
+    change = reverse("admin:users_user_change", args=[real.pk])
+    page = client.get(change)
+    assert "makes this a demo account" in page.content.decode()
+    form = page.context["adminform"].form
+    data = {k: v for k, v in form.initial.items() if v not in (None, [])}
+    data |= {
+        "email": "someone@sandbox.invalid",
+        "date_joined_0": "2026-01-01",
+        "date_joined_1": "00:00:00",
+    }
+    assert client.post(change, data).status_code == 302
+    real.refresh_from_db()
+    assert sandbox.is_sandbox(real)

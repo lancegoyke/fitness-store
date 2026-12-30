@@ -4,6 +4,8 @@ from unittest import mock
 
 import pytest
 from allauth.account.models import EmailAddress
+from allauth.socialaccount.forms import SignupForm as SocialSignupForm
+from allauth.socialaccount.internal.flows.login import complete_login
 from allauth.socialaccount.models import SocialAccount
 from allauth.socialaccount.models import SocialLogin
 from allauth.socialaccount.providers.base.constants import AuthProcess
@@ -19,13 +21,13 @@ from django.utils.html import escape
 
 from store_project.challenges.models import Challenge
 from store_project.meso import sandbox
-from store_project.meso.demo_accounts import CONTACT_REFUSED
 from store_project.meso.demo_accounts import NEEDS_ACCOUNT
 from store_project.meso.demo_accounts import OPEN_ACCOUNT_VIEWS
 from store_project.meso.models import CoachSubscription
 from store_project.meso.models import PushSubscription
 from store_project.meso.models import SandboxSession
 from store_project.products.factories import ProgramFactory
+from store_project.users.adapters import RESERVED_ADDRESS
 from store_project.users.factories import UserFactory
 from store_project.users.models import User
 
@@ -152,6 +154,86 @@ def test_a_person_taken_for_a_robot_can_still_start():
     assert response.status_code == 200
     assert SandboxSession.objects.count() == 1
     assert "Start the demo anyway" not in response.content.decode()
+
+
+def _press_start_anyway():
+    return Client(headers={"user-agent": "ExampleBot/1.0"}).post(ENTER, follow=True)
+
+
+def test_starting_anyway_still_counts_against_the_address(settings):
+    settings.MESO_SANDBOX_PER_IP_PER_HOUR = 2
+    for _ in range(2):
+        _press_start_anyway()
+    response = _press_start_anyway()
+
+    assert SandboxSession.objects.count() == 2
+    assert "demo is busy" in response.content.decode()
+
+
+def test_starting_anyway_still_respects_the_total(settings):
+    settings.MESO_SANDBOX_MAX_CONCURRENT = 1
+    _press_start_anyway()
+    response = _press_start_anyway()
+
+    assert SandboxSession.objects.count() == 1
+    assert "demo is busy" in response.content.decode()
+
+
+def test_only_the_marked_landing_page_is_noindex(client):
+    url = reverse("meso:roster")
+    assert client.get(f"{url}?demo=automated")["X-Robots-Tag"] == "noindex"
+    assert "X-Robots-Tag" not in client.get(url)
+
+
+ANDROID = (
+    "Mozilla/5.0 (Linux; Android 13; %s) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36"
+)
+
+
+@pytest.mark.parametrize(
+    ("agent", "automated"),
+    [
+        ("Mozilla/5.0 (compatible; Googlebot/2.1; +http://google.com/bot.html)", True),
+        (
+            "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; "
+            "bingbot/2.0) Chrome/140.0.0.0 Safari/537.36",
+            True,
+        ),
+        ("Mozilla/5.0 (compatible; YandexBot/3.0)", True),
+        ("Mozilla/5.0 (compatible; Baiduspider/2.0)", True),
+        ("Mozilla/5.0 (compatible; AhrefsBot/7.0)", True),
+        ("Mozilla/5.0 (compatible; SemrushBot/7~bl)", True),
+        ("Mozilla/5.0 (compatible; MJ12bot/v1.4.8)", True),
+        ("Mozilla/5.0 (compatible; DotBot/1.2)", True),
+        ("Mozilla/5.0 (compatible; Yahoo! Slurp)", True),
+        ("Mozilla/5.0 AppleWebKit/537.36 (compatible; GPTBot/1.2)", True),
+        ("Mozilla/5.0 AppleWebKit/537.36 (compatible; ClaudeBot/1.0)", True),
+        ("CCBot/2.0 (https://commoncrawl.org/faq/)", True),
+        ("Googlebot-Image/1.0", True),
+        ("Twitterbot/1.0", True),
+        ("TelegramBot (like TwitterBot)", True),
+        ("Slackbot-LinkExpanding 1.0", True),
+        ("Mozilla/5.0 (compatible; Discordbot/2.0)", True),
+        ("LinkedInBot/1.0 (compatible; Mozilla/5.0)", True),
+        (ANDROID % "Pixel 5" + " (compatible; Googlebot/2.1)", True),
+        (ANDROID % "K" + " Applebot/0.1", True),
+        ("meta-externalagent/1.1", True),
+        (CHROME, False),
+        (CHROME + " Edg/140.0.0.0", False),
+        ("Mozilla/5.0 (Windows NT 10.0; rv:140.0) Gecko/20100101 Firefox/140.0", False),
+        ("Mozilla/5.0 (compatible; MSIE 10.0; Windows NT 6.2)", False),
+        (ANDROID % "SM-S931B", False),
+        (ANDROID % "Pixel 9 Build/AP3A", False),
+        (ANDROID % "CUBOT", False),
+        (ANDROID % "CUBOT X70 Build/TP1A", False),
+        (ANDROID % "TALBOT/1", False),
+        (ANDROID % "TALBOT/1 Build/TP1A; wv", False),
+    ],
+)
+def test_which_agents_count_as_automated(rf, agent, automated):
+    request = rf.get(ENTER, headers={"user-agent": agent})
+    assert sandbox.is_automated(request) is automated
 
 
 def test_the_landing_page_normally_says_nothing_about_robots(client):
@@ -315,8 +397,6 @@ def _social_callback(rf, user, process):
         account=SocialAccount(provider="google", uid="1"),
     )
     login.state = {"process": process}
-    from allauth.socialaccount.internal.flows.login import complete_login
-
     with (
         mock.patch("store_project.users.google_link.handle_existing_account"),
         mock.patch("allauth.socialaccount.internal.flows.login.connect") as connect,
@@ -378,16 +458,21 @@ def test_a_demo_cannot_ask_for_a_password_reset(client, demo_user, mailoutbox):
     assert mailoutbox == []
 
 
+def _refused_address(response):
+    assert response.status_code == 200
+    assert RESERVED_ADDRESS in response.context["form"].errors["email"]
+    return True
+
+
 def test_nobody_can_have_a_reset_mailed_to_a_demo_address(demo_user, mailoutbox):
     athlete = User.objects.get(name__startswith="Maya")
-    unknown = "nobody@sandbox.invalid"
-    for email in (demo_user.email, athlete.email, unknown):
+    for email in (demo_user.email, athlete.email, "nobody@sandbox.invalid"):
         response = Client().post(reverse("account_reset_password"), {"email": email})
-        assert response.url == reverse("account_reset_password_done")
+        assert _refused_address(response)
     assert mailoutbox == []
 
 
-def test_nobody_can_sign_up_with_a_demo_address(client):
+def test_nobody_can_sign_up_with_a_demo_address(client, mailoutbox):
     with mock.patch(
         "store_project.users.signup.turnstile.verify",
         return_value=mock.Mock(success=True),
@@ -396,9 +481,55 @@ def test_nobody_can_sign_up_with_a_demo_address(client):
             reverse("account_signup"),
             {"email": "person@sandbox.invalid", "password1": PASSWORD, "name": "P"},
         )
-    assert response.status_code == 200
-    assert "email" in response.context["form"].errors
+    assert _refused_address(response)
     assert not User.objects.exists()
+    assert mailoutbox == []
+
+
+@pytest.mark.parametrize(
+    "email",
+    ["me@sandbox.invalid", "ME@Sandbox.Invalid", "maya@abc123.demo.invalid"],
+)
+def test_a_real_account_cannot_switch_to_a_demo_address(client, mailoutbox, email):
+    user = UserFactory()
+    client.force_login(user)
+    before = user.email
+
+    response = client.post(reverse("account_email"), {"action_add": "", "email": email})
+
+    assert _refused_address(response)
+    assert not EmailAddress.objects.filter(email__iexact=email).exists()
+    assert mailoutbox == []
+    user.refresh_from_db()
+    assert user.email == before
+    assert not sandbox.is_sandbox(user)
+
+
+def test_a_real_account_can_still_add_an_ordinary_address(real_client, mailoutbox):
+    real_client.post(
+        reverse("account_email"), {"action_add": "", "email": "new@example.com"}
+    )
+    assert EmailAddress.objects.filter(email="new@example.com").exists()
+    assert len(mailoutbox) == 1
+
+
+def test_profile_edits_do_not_take_an_address(client):
+    user = UserFactory()
+    client.force_login(user)
+    for name in ("users:update", "meso:settings"):
+        client.post(reverse(name), {"name": "New", "email": "me@sandbox.invalid"})
+    before = user.email
+    user.refresh_from_db()
+    assert user.email == before
+
+
+def test_the_google_sign_up_form_refuses_a_demo_address():
+    login = SocialLogin(user=User(), account=SocialAccount(provider="google", uid="1"))
+    form = SocialSignupForm(
+        {"email": "me@sandbox.invalid", "name": ""}, sociallogin=login
+    )
+    assert not form.is_valid()
+    assert RESERVED_ADDRESS in form.errors["email"]
 
 
 def test_a_demo_cannot_use_a_google_token(client, demo_user):
@@ -467,16 +598,22 @@ def test_connector_pages_stay_not_found_while_it_is_off(client, demo_user, setti
     assert client.get(reverse("meso_connector:connected_apps")).status_code == 404
 
 
-def test_the_contact_form_is_refused_before_anyone_writes(
-    client, demo_user, mailoutbox
-):
-    for method in (client.get, client.post):
-        assert method(reverse("pages:contact")).url == reverse("meso:roster")
-    assert (
-        escape(CONTACT_REFUSED) in client.get(reverse("meso:roster")).content.decode()
-    )
-    assert mailoutbox == []
-    assert Client().get(reverse("pages:contact")).status_code == 200
+def test_a_demo_visitor_can_use_the_contact_form(client, demo_user):
+    url = reverse("pages:contact")
+    assert client.get(url).status_code == 200
+    with (
+        mock.patch(
+            "store_project.pages.views.turnstile.verify",
+            return_value=mock.Mock(success=True),
+        ),
+        mock.patch("store_project.pages.views.send_contact_emails") as send,
+    ):
+        response = client.post(
+            url,
+            {"subject": "Hi", "message": "A question", "user_email": "p@example.com"},
+        )
+    assert response.status_code == 200
+    assert send.called
 
 
 def test_a_demo_cannot_start_a_trial_by_becoming_a_coach_again(client, demo_user):

@@ -54,7 +54,6 @@ from django.contrib.auth import get_user_model
 from django.core.validators import EmailValidator
 from django.utils.translation import gettext_lazy as _
 
-from store_project.meso.sandbox import is_reserved_address
 from store_project.pages import turnstile
 from store_project.ratelimit import client_ip
 
@@ -305,7 +304,7 @@ class AccountSignupForm(SignupForm):
 
     def _check_address(self, email: str) -> None:
         try:
-            if is_disposable(email) or is_reserved_address(email):
+            if is_disposable(email):
                 self.add_error("email", DISPOSABLE_EMAIL_MESSAGE)
             elif mailbox_in_use(email):
                 # Exactly what allauth says for an exact duplicate, so an
@@ -367,9 +366,6 @@ class AccountResetPasswordForm(ResetPasswordForm):
         return email
 
     def save(self, request, **kwargs) -> str:
-        if is_reserved_address(self.cleaned_data["email"]):
-            # A demo account's. The page that follows is the same; nothing is sent.
-            return self.cleaned_data["email"]
         if self.users or account_settings.PASSWORD_RESET_BY_CODE_ENABLED:
             return super().save(request, **kwargs)
         if self.mailbox:

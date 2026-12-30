@@ -774,3 +774,15 @@ def test_the_link_waits_for_a_passkey_being_added_and_refuses(google):
     assert link["result"].url == PAGE
     assert Authenticator.objects.filter(user=user).exists()
     assert not SocialAccount.objects.exists()
+
+
+@pytest.mark.parametrize("email", ["me@sandbox.invalid", "me@x.demo.invalid"])
+def test_google_cannot_open_an_account_at_an_address_reserved_for_the_demo(
+    client, google, email
+):
+    response = google(client, email)
+
+    assert response.status_code == 302
+    assert signed_in_as(client) is None
+    assert not User.objects.exists()
+    assert mail.outbox == []

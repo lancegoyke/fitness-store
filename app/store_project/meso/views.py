@@ -500,12 +500,13 @@ class RosterView(TemplateView):
 
     def get(self, request, *args, **kwargs):
         if not request.user.is_authenticated:
-            return render(
+            demo_refused = request.GET.get("demo") == "automated"
+            response = render(
                 request,
                 "meso/landing.html",
                 {
                     "athlete_next": reverse("meso:athlete_home"),
-                    "demo_refused": request.GET.get("demo") == "automated",
+                    "demo_refused": demo_refused,
                     # Names the trial on the coach card + demo card (issue #416)
                     # — same value ``become_coach`` exposes, so a future
                     # ``TRIAL_DAYS`` change can't leave the landing copy stale.
@@ -525,6 +526,9 @@ class RosterView(TemplateView):
                     "demo_video_poster_url": settings.MESO_DEMO_VIDEO_POSTER_URL,
                 },
             )
+            if demo_refused:  # the same page, reached by a crawler
+                response["X-Robots-Tag"] = "noindex"
+            return response
         if not _is_coach(request.user):
             return redirect("meso:athlete_home")
         return super().get(request, *args, **kwargs)

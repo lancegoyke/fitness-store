@@ -3,6 +3,10 @@
 A failure here means a view was added (or renamed). Decide whether a public-demo
 account may use it, enforce that (``demo_accounts.py`` explains how), then list
 it below.
+
+These tests can't see a view that changes state on a GET, nor a class-based view
+that handles a POST in ``dispatch`` without defining ``post``. Decide on those by
+hand (``demo_accounts.REFUSED_PAGES`` and ``REFUSED_MESO_VIEWS`` cover any method).
 """
 
 import pytest
@@ -37,7 +41,6 @@ REFUSED_ELSEWHERE = {
     "challenges:challenge_detail",
     "markdownx_markdownify",
     "markdownx_upload",
-    "pages:contact",
     "users:update",
     # Called by other servers, which have no demo session.
     "payments:webhook",

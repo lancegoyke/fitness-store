@@ -26,7 +26,8 @@ class DemoAccountFilter(admin.SimpleListFilter):
 
     def value(self):
         # Anything else in the address means the default.
-        return super().value() if super().value() in ("all", "only") else None
+        value = super().value()
+        return value if value in ("all", "only") else None
 
     def choices(self, changelist):
         hidden, *rest = super().choices(changelist)

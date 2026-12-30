@@ -37,7 +37,8 @@ Phase 3 (carry-over at signup, S6) remains deferred.
   `tests/test_demo_decisions.py` lists every view that accepts a POST and fails
   when a new one has no decision.
 - A demo is recognised by its reserved address or its `SandboxSession`. Nobody can
-  sign up with a reserved address, and no password reset is mailed to one.
+  sign up with, switch to or ask for a password reset at a reserved address; only
+  the admin's user form can set one.
 - The admin's user list hides demo accounts unless its "demo accounts" filter is
   switched to Show, where they are marked.
 

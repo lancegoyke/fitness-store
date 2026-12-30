@@ -94,13 +94,12 @@ def demo_account_q():
 #: Clients that say they are not a person's browser: crawlers, link previews,
 #: scripts and headless browsers. A name ending in "bot" counts only where a
 #: crawler puts its own name, because phone models are named in the same string
-#: ("Android 13; CUBOT X70").
+#: ("(Linux; Android 13; CUBOT X70)").
 _AUTOMATED_AGENT = re.compile(
     r"""
-      \(compatible;[^)]*(?:bot|crawler|spider)\b   # (compatible; ExampleBot/2.1; ...)
+      \bcompatible;[^)]*(?:bot|crawler|spider)\b   # (compatible; ExampleBot/2.1; ...)
     | ^[\w.-]*(?:bot|crawler|spider|scraper)\b     # ExampleBot 1.0
-    | (?<!cu)bot/\d                               # ... ExampleBot/1.0 ...
-    | \b\w*(?:crawler|spider)/\d
+    | (?:bot|crawler|spider)/\d(?![^()]*\))        # ... Safari/537.36 ExampleBot/1.0
     | \b(?:bytespider|yahoo!\ slurp|ia_archiver|barkrowler|bingpreview
         |headlesschrome|phantomjs|chrome-lighthouse|facebookexternalhit
         |facebookcatalog|meta-external\w+|google-inspectiontool|googleother
