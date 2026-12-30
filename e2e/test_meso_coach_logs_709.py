@@ -40,7 +40,7 @@ def engine():
 
 
 @pytest.fixture
-def athlete(request, engine, viewport, playwright, page, login, live_server):
+def athlete(request, engine, viewport, playwright, page, login, live_server, stand_ins):
     """The athlete's page and a `login(user)` for it, on `engine`.
 
     Chromium reuses the test's own `page`/`login`. WebKit launches its own
@@ -56,6 +56,7 @@ def athlete(request, engine, viewport, playwright, page, login, live_server):
         base_url=live_server.url,
         service_workers="block",
     )
+    stand_ins(context)
     webkit_page = context.new_page()
 
     def _login(user):

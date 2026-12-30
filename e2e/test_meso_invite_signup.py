@@ -19,6 +19,7 @@ from playwright.sync_api import expect
 from store_project.meso.models import CoachInvite
 from store_project.users.factories import UserFactory
 
+from ._bot_check import submit_sign_up
 from ._layout import assert_fits
 
 pytestmark = pytest.mark.django_db
@@ -76,7 +77,7 @@ def test_invited_stranger_signs_up_and_lands_accepted(page, viewport, shot, pres
     shot("02-signup")
 
     form.locator("#id_password1").fill(PASSWORD)
-    press(page.get_by_role("button", name="Sign Up"))
+    submit_sign_up(page, press)
 
     _assert_accepted_home(page, "Sam Rivera")
     # The request form stays folded away once a coach is on the page.
@@ -127,7 +128,7 @@ def test_coach_trial_survives_signup(page, viewport, shot, press):
     form.locator("#id_name").fill("Pat Coach")
     form.locator("#id_email").fill("pat.coach@example.com")
     form.locator("#id_password1").fill(PASSWORD)
-    press(page.get_by_role("button", name="Sign Up"))
+    submit_sign_up(page, press)
 
     expect(page).to_have_url(re.compile(r"/meso/$"))
     expect(page.get_by_text("Your 14-day free trial has started")).to_be_visible()

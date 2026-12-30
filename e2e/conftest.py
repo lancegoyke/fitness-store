@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 from django.conf import settings
@@ -31,7 +32,11 @@ from store_project.meso.models import ProposedChange
 from store_project.meso.tests._helpers import day
 from store_project.meso.tests._helpers import presc
 from store_project.meso.tests._helpers import sub_line
+from store_project.pages import turnstile
 from store_project.users.factories import UserFactory
+
+from ._bot_check import BotCheck
+from ._outside_world import OutsideWorld
 
 # pytest-playwright's sync API keeps an asyncio event loop running on the test
 # thread, so Django's async-safety check refuses ORM calls made from test code
@@ -138,6 +143,52 @@ def browser_context_args(browser_context_args, live_server):
         "base_url": live_server.url,
         "service_workers": "block",
     }
+
+
+@pytest.fixture(scope="session")
+def outside_world():
+    """Stands between the browser and the internet (see `_outside_world.py`)."""
+    return OutsideWorld(user_agent=DESKTOP_CONTEXT_ARGS["user_agent"])
+
+
+@pytest.fixture
+def bot_check(settings, monkeypatch, live_server):
+    """Cloudflare's side of the sign-up bot check (see `_bot_check.py`).
+
+    Passes unless a test sets `bot_check.passes = False`.
+    """
+    check = BotCheck(fallback_post=turnstile.requests.post)
+    monkeypatch.setattr(turnstile.requests, "post", check.post)
+    # The test settings allow only the Django test client's "testserver".
+    settings.TURNSTILE_ALLOWED_HOSTNAMES = [urlsplit(live_server.url).hostname]
+    return check
+
+
+@pytest.fixture
+def stand_ins(outside_world, bot_check):
+    """`stand_ins(context)` — answer a context's third-party requests locally.
+
+    `new_context` does this already. Only a test that opens a context straight
+    from a `browser` has to call it.
+    """
+
+    def _install(context):
+        outside_world.install(context)
+        # Second, because the latest matching route wins.
+        bot_check.install(context)
+        return context
+
+    return _install
+
+
+@pytest.fixture
+def new_context(new_context, stand_ins):
+    """pytest-playwright's own factory, with third parties stood in for."""
+
+    def _new_context(**kwargs):
+        return stand_ins(new_context(**kwargs))
+
+    return _new_context
 
 
 @pytest.fixture

@@ -114,8 +114,12 @@ def test_a_rename_shows_the_one_rm_without_a_new_session(
     name.click()
     coach_page.keyboard.press("ControlOrMeta+A")
     coach_page.keyboard.type("Back Squat")
-    name.press("Tab")
-    coach_page.wait_for_load_state("networkidle")
+    # Not "networkidle", which stays true once a page has been idle.
+    with coach_page.expect_response(
+        lambda r: r.request.method == "POST" and "/prescription/" in r.url
+    ) as rename_info:
+        name.press("Tab")
+    assert rename_info.value.ok
     slot.refresh_from_db()
     assert slot.name == "Back Squat"
 
