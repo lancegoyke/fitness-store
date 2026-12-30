@@ -28,8 +28,9 @@ on file. Whoever was refused at sign-up can always get in that way. Every
 spelling of one mailbox shares one reset budget, so the fallback cannot be used
 to flood an inbox.
 
-All of this is on the email-and-password forms only. Google sign-up, accounts
-staff create, invites, and the sandbox do not go through them.
+All of this is on the email-and-password forms only. Accounts staff create,
+invites, and the sandbox do not go through them. Neither does Google sign-up,
+but it applies the same mailbox rule (:mod:`store_project.users.google_link`).
 """
 
 from typing import NamedTuple
@@ -152,8 +153,8 @@ def _mailbox_pattern(email: str) -> str:
     return rf"^{local_pattern}{tag}@{domain_pattern}$"
 
 
-def mailbox_in_use(email: str) -> bool:
-    """Whether an existing account already has an address of this mailbox.
+def mailbox_users(email: str) -> list:
+    """Every account, active or not, that has an address of this mailbox.
 
     Looks at the account's own address and at every address allauth holds
     for it, verified or not, which is what allauth's exact-duplicate check
@@ -164,10 +165,21 @@ def mailbox_in_use(email: str) -> bool:
     """
     pattern = _mailbox_pattern(email)
     User = get_user_model()
-    return (
-        User.objects.filter(email__iregex=pattern).exists()
-        or EmailAddress.objects.filter(email__iregex=pattern).exists()
-    )
+    users = {user.pk: user for user in User.objects.filter(email__iregex=pattern)}
+    for address in EmailAddress.objects.filter(email__iregex=pattern).select_related(
+        "user"
+    ):
+        users.setdefault(address.user_id, address.user)
+    return list(users.values())
+
+
+def mailbox_in_use(email: str) -> bool:
+    """Whether an existing account already has an address of this mailbox.
+
+    Raises:
+        InvalidAddress: the domain has no ASCII form.
+    """
+    return bool(mailbox_users(email))
 
 
 class MailboxAccount(NamedTuple):

@@ -1,0 +1,6 @@
+{% load i18n %}{% autoescape off %}{% blocktrans with address=user.email site_domain=current_site.domain %}Someone signed in to {{ site_domain }} with Google as {{ address }}, so we connected that Google login to your account. Every other device was signed out.
+
+If this was you, there's nothing to do. You can sign in with Google from now on.
+
+If it wasn't you, secure your Google account first, then reply to this email or use the contact form on our site.{% endblocktrans %}
+{% endautoescape %}

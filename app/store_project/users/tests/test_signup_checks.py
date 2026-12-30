@@ -429,10 +429,9 @@ def _social_request(rf):
     return request
 
 
-@pytest.mark.parametrize(
-    "email", ["maya@mailinator.com", "ann.lee@gmail.com", "ann+x@example.com"]
-)
-def test_google_sign_up_is_unaffected(rf, email):
+# Another spelling of a known mailbox is covered in test_google_link.py.
+@pytest.mark.parametrize("email", ["maya@mailinator.com", "ann+x@example.com"])
+def test_google_sign_up_skips_the_form_checks(rf, email):
     UserFactory(email="annlee@gmail.com")
     UserFactory(email="ann@example.com")
     request = _social_request(rf)

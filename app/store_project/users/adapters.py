@@ -60,6 +60,13 @@ class AccountAdapter(DefaultAccountAdapter):
         tag_kind(message, kind_for_template_prefix(template_prefix))
         return message
 
+    def login(self, request, user):
+        from store_project.users.google_link import SESSION_KEY
+
+        super().login(request, user)
+        # Left by an earlier Google attempt, perhaps somebody else's.
+        request.session.pop(SESSION_KEY, None)
+
     def get_login_redirect_url(self, request):
         from store_project.meso.models import CoachAthlete
         from store_project.meso.models import CoachProfile
@@ -78,13 +85,24 @@ class AccountAdapter(DefaultAccountAdapter):
 
 
 class SocialAccountAdapter(DefaultSocialAccountAdapter):
-    """Populate an empty account name from the provider's profile fields.
+    """Google names, and Google logins whose address already has an account.
+
+    Populates an empty account name from the provider's profile fields.
 
     Uses ``name`` when the provider sends it, else ``first_name last_name``
     (Google supplies only given/family names, which allauth maps onto those).
     An existing name is never replaced, so a name the user typed remains
     authoritative.
+
+    See :mod:`store_project.users.google_link` for ``pre_social_login``.
     """
+
+    def pre_social_login(self, request, sociallogin):
+        # Imported here: it needs models, and allauth loads this module early.
+        from store_project.users.google_link import handle_existing_account
+
+        super().pre_social_login(request, sociallogin)
+        handle_existing_account(request, sociallogin)
 
     def populate_user(self, request, sociallogin, data):
         user = super().populate_user(request, sociallogin, data)

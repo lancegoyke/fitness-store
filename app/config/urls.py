@@ -15,6 +15,7 @@ from store_project.products.sitemaps import BookSitemap
 from store_project.products.sitemaps import ProgramSitemap
 from store_project.users.staff_passkey import passkey_required
 from store_project.users.views import account_signup
+from store_project.users.views import social_existing_account
 
 from config.sitemaps import StaticViewSitemap
 
@@ -75,6 +76,11 @@ urlpatterns = [
     # Before allauth's own include so this signup view (invite-aware, #642)
     # wins the `account_signup` name and path.
     path("accounts/signup/", account_signup, name="account_signup"),
+    path(
+        "accounts/3rdparty/existing/",
+        social_existing_account,
+        name="social_existing_account",
+    ),
     path("accounts/", include("allauth.urls")),
     # SES → SNS event webhook (#507): send/delivery/open/click/bounce/complaint
     # notifications for the "Tracking" configuration set, restricted to the
