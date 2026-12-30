@@ -61,4 +61,9 @@ class OutsideWorld:
         except requests.RequestException as error:
             warnings.warn(f"No web font, using system fonts: {error}", stacklevel=2)
             return None
-        return response.headers["Content-Type"], response.content
+        content_type = response.headers.get("Content-Type")
+        if not content_type:
+            # The browser ignores a stylesheet that doesn't say it is one.
+            warnings.warn(f"No web font, {url} has no content type", stacklevel=2)
+            return None
+        return content_type, response.content

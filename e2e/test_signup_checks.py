@@ -13,10 +13,10 @@ import pytest
 from django.contrib.auth import get_user_model
 from django.core import mail
 from playwright.sync_api import expect
-from store_project.pages import turnstile
 from store_project.users.factories import UserFactory
 
 from ._bot_check import submit_sign_up
+from ._bot_check import wait_for_token
 
 pytestmark = pytest.mark.django_db
 
@@ -69,9 +69,9 @@ def test_sign_up_is_refused_when_the_bot_check_fails(page, shot, press, bot_chec
 def test_sign_up_is_refused_without_a_bot_check_token(page, press, bot_check):
     page.goto("/accounts/signup/")
     _fill_sign_up(page, "riley@example.com")
-    page.locator(f'input[name="{turnstile.TOKEN_FIELD}"]').evaluate_all(
-        "tokens => tokens.forEach(token => token.remove())"
-    )
+    token = wait_for_token(page)
+    token.evaluate("token => token.remove()")
+    expect(token).to_have_count(0)
     press(page.get_by_role("button", name="Sign Up"))
 
     expect(page.get_by_text(BOT_CHECK_REFUSED)).to_be_visible()

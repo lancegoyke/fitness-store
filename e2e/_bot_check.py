@@ -97,12 +97,18 @@ class BotCheck:
         }
 
 
+def wait_for_token(page):
+    """The sign-up form's token field, once the widget has filled it in."""
+    token = page.locator(f'#email-form input[name="{turnstile.TOKEN_FIELD}"]')
+    expect(token).to_have_value(re.compile("."))
+    return token
+
+
 def submit_sign_up(page, press):
     """Press "Sign Up" once the bot check has filled in its token.
 
     The widget's script loads after the form, so a test that types faster than
     any person could otherwise submit without a token and be refused.
     """
-    token = page.locator(f'#email-form input[name="{turnstile.TOKEN_FIELD}"]')
-    expect(token).to_have_value(re.compile("."))
+    wait_for_token(page)
     press(page.get_by_role("button", name="Sign Up"))
