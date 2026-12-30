@@ -40,6 +40,18 @@ logger = logging.getLogger(__name__)
 SANDBOX_EMAIL_DOMAIN = "sandbox.invalid"
 
 
+def is_reserved_address(email):
+    """Whether the demo made this address up, for a coach or an athlete.
+
+    Mail to one can only bounce, and nobody may sign up with one.
+    """
+    domain = (email or "").strip().lower().rpartition("@")[2]
+    return any(
+        domain == reserved or domain.endswith(f".{reserved}")
+        for reserved in (SANDBOX_EMAIL_DOMAIN, demo.DEMO_EMAIL_DOMAIN)
+    )
+
+
 #: Arbitrary constant key for the creation-serializing advisory lock (#673).
 _CREATE_LOCK_KEY = 0x5A4D_0B67
 
@@ -54,9 +66,15 @@ def at_capacity():
 
 
 def is_sandbox(user):
-    """Whether ``user`` is a throwaway sandbox coach. False for anonymous/None."""
+    """Whether ``user`` is a throwaway sandbox coach. False for anonymous/None.
+
+    By the reserved address as well as the ``SandboxSession`` row, so a session
+    that outlives its row is not taken for an ordinary account.
+    """
     if user is None or not getattr(user, "is_authenticated", False):
         return False
+    if (user.email or "").lower().endswith(f"@{SANDBOX_EMAIL_DOMAIN}"):
+        return True
     return SandboxSession.objects.filter(user=user).exists()
 
 
@@ -74,14 +92,25 @@ def demo_account_q():
 
 
 #: Clients that say they are not a person's browser: crawlers, link previews,
-#: scripts and headless browsers. "Cubot" is a make of phone.
+#: scripts and headless browsers. A name ending in "bot" counts only where a
+#: crawler puts its own name, because phone models are named in the same string
+#: ("Android 13; CUBOT X70").
 _AUTOMATED_AGENT = re.compile(
-    r"(?<!cu)bot|crawl|spider|slurp|scrap|archiver|bingpreview|headless"
-    r"|lighthouse|facebookexternalhit|facebookcatalog|meta-external|^whatsapp/"
-    r"|google-inspectiontool|googleother|mediapartners|feedfetcher|barkrowler"
-    r"|python|curl/|wget|httpx|aiohttp|okhttp|go-http-client|java/|libwww|axios"
-    r"|node-fetch|undici|phantomjs|^ruby|^php|^mozilla/5\.0$",
-    re.IGNORECASE,
+    r"""
+      \(compatible;[^)]*(?:bot|crawler|spider)\b   # (compatible; ExampleBot/2.1; ...)
+    | ^[\w.-]*(?:bot|crawler|spider|scraper)\b     # ExampleBot 1.0
+    | (?<!cu)bot/\d                               # ... ExampleBot/1.0 ...
+    | \b\w*(?:crawler|spider)/\d
+    | \b(?:bytespider|yahoo!\ slurp|ia_archiver|barkrowler|bingpreview
+        |headlesschrome|phantomjs|chrome-lighthouse|facebookexternalhit
+        |facebookcatalog|meta-external\w+|google-inspectiontool|googleother
+        |mediapartners-google|feedfetcher-google)\b
+    | \+https?://                                 # a crawler's "about me" link
+    | ^(?:python|curl|wget|httpx|aiohttp|okhttp|go-http-client|java|libwww
+        |axios|node|undici|scrapy|ruby|php|whatsapp)\b
+    | ^mozilla/5\.0$
+    """,
+    re.IGNORECASE | re.VERBOSE,
 )
 
 

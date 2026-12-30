@@ -96,3 +96,25 @@ def test_demo_accounts_can_still_be_opened_and_deleted(client, owner, demo_coach
     )
     assert response.status_code == 302
     assert set(User.objects.values_list("pk", flat=True)) == {owner.pk}
+
+
+def _total(client, **params):
+    return _listed(client, **params)[0].context["cl"].full_result_count
+
+
+def test_the_total_leaves_hidden_accounts_out(client, owner, real, demo_coach):
+    response, listed = _listed(client)
+    assert response.context["cl"].result_count == len(listed) == 2
+    assert _total(client) == 2
+    assert _total(client, q="Real") == 2
+    assert "2 total" in _listed(client, q="Real")[0].content.decode()
+    assert _total(client, demo="all") == 8
+
+
+def test_an_unknown_choice_means_the_default(client, owner, real, demo_coach):
+    response, listed = _listed(client, demo="nonsense")
+    assert listed == {owner.pk, real.pk}
+    changelist = response.context["cl"]
+    assert changelist.full_result_count == 2
+    choices = list(changelist.filter_specs[0].choices(changelist))
+    assert [bool(choice["selected"]) for choice in choices] == [True, False, False]

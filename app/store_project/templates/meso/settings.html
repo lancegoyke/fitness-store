@@ -63,7 +63,7 @@
       </form>
 
       {% mcp_connector_enabled as mcp_on %}
-      {% if mcp_on %}
+      {% if mcp_on and not is_sandbox %}
         <section class="meso-card meso-card--pad">
           <p class="meso-eyebrow">Connected apps</p>
           <p class="meso-sub" style="margin:0;">Apps you have allowed to create and read templates in your Meso library. <a href="{% url 'meso_connector:connected_apps' %}" style="color:var(--accent);">Manage connected apps</a></p>

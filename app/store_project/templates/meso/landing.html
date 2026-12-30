@@ -29,6 +29,15 @@ visitor — demo/trial lead, athlete login is a compact strip, not a card.
 
 {% block content %}
   <div class="meso-page">
+    {% if demo_refused %}
+      <div class="meso-card meso-card--pad" role="status" style="margin-bottom:14px;border-left:3px solid var(--accent);">
+        <p style="margin:0 0 12px;">The demo didn't start, because your browser describes itself as an automated tool. If you're a person, you can start it here.</p>
+        <form method="post" action="{% url 'meso:sandbox_enter' %}">
+          {% csrf_token %}
+          <button class="meso-btn meso-btn--primary" type="submit">Start the demo anyway</button>
+        </form>
+      </div>
+    {% endif %}
     <div class="meso-pagehead meso-pagehead--hero">
       <div>
         <p class="meso-eyebrow">Coaching, periodized</p>

@@ -16,14 +16,14 @@ counting a second one.
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
 <meta name="apple-mobile-web-app-title" content="Meso" />
 <link rel="apple-touch-icon" href="{% static 'png/meso-apple-touch-180.png' %}" />
-{% if push_enabled %}<meta name="meso-vapid-key" content="{{ vapid_public_key }}" />{% endif %}
+{% if push_enabled and not is_sandbox %}<meta name="meso-vapid-key" content="{{ vapid_public_key }}" />{% endif %}
 <span id="meso-pwa-config"
       hidden
       data-subscribe-url="{% url 'meso:push_subscribe' %}"
       data-unsubscribe-url="{% url 'meso:push_unsubscribe' %}"
       data-track-url="{% url 'meso:track_beacon' %}"
       data-csrf="{{ csrf_token }}"
-      data-push-enabled="{% if push_enabled %}1{% else %}0{% endif %}"></span>
+      data-push-enabled="{% if push_enabled and not is_sandbox %}1{% else %}0{% endif %}"></span>
 <script>
   // Register the athlete service worker (scope /meso/) so the shell opens
   // offline. Kept inline + tiny so it runs on every athlete page.

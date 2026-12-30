@@ -338,9 +338,9 @@ class TestSandboxEnterView:
         client.get(reverse("meso:sandbox_enter"))
         assert mailoutbox == []
 
-    def test_post_not_allowed(self, client):
-        resp = client.post(reverse("meso:sandbox_enter"))
-        assert resp.status_code == 405
+    def test_post_starts_one_too(self, client):
+        client.post(reverse("meso:sandbox_enter"))
+        assert SandboxSession.objects.count() == 1
 
 
 # ---------------------------------------------------------------------------

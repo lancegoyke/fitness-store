@@ -7,6 +7,8 @@ them.
 
 from django.conf import settings
 
+from store_project.meso.sandbox import is_sandbox
+
 # The one scope this server issues. The tool functions only touch the signed-in
 # coach's own template library.
 SCOPE = "meso:templates"
@@ -28,12 +30,14 @@ def user_is_allowed(user) -> bool:
 
     True for an active, signed-in account whose email is on the list
     (case-insensitive) or when the list is the single value ``*``. An empty list
-    allows nobody. This is the one check behind both the authorize screen and
+    allows nobody, and a public-demo account is never allowed. This is the one check behind both the authorize screen and
     every resource request, so removing an email takes effect immediately.
     """
     if user is None or not getattr(user, "is_authenticated", False):
         return False
     if not user.is_active:
+        return False
+    if is_sandbox(user):
         return False
     allowed = [e.lower() for e in getattr(settings, "MESO_MCP_ALLOWED_EMAILS", [])]
     if "*" in allowed:

@@ -102,7 +102,7 @@ def test_existing_user_signs_in_from_claim_link(
 
     page.locator('input[name="login"]').fill(athlete.email)
     page.locator('input[name="password"]').fill("testpass123")
-    press(page.get_by_role("button", name="Sign In"))
+    press(page.get_by_role("button", name="Sign In", exact=True))
 
     _assert_accepted_home(page, "Sam Rivera")
 

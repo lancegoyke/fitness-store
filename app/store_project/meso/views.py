@@ -41,6 +41,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_http_methods
 from django.views.decorators.http import require_POST
 from django.views.generic import TemplateView
 
@@ -504,6 +505,7 @@ class RosterView(TemplateView):
                 "meso/landing.html",
                 {
                     "athlete_next": reverse("meso:athlete_home"),
+                    "demo_refused": request.GET.get("demo") == "automated",
                     # Names the trial on the coach card + demo card (issue #416)
                     # — same value ``become_coach`` exposes, so a future
                     # ``TRIAL_DAYS`` change can't leave the landing copy stale.
@@ -1625,7 +1627,7 @@ def _invite_email_limited(request):
     return limited
 
 
-@require_GET
+@require_http_methods(["GET", "POST"])
 def sandbox_enter(request):
     """Public, no-signup entry into a throwaway coach sandbox (issue #389, S1).
 
@@ -1643,9 +1645,11 @@ def sandbox_enter(request):
     page — no rows created. Every response carries ``X-Robots-Tag: noindex``:
     a GET that mints DB rows must not be crawled repeatedly.
 
-    Only a page visit by a browser starts a demo. A client that names itself as
-    a crawler or script gets the landing page; a prefetch or an embedded request
-    gets a 403, which a browser discards, so the click that follows still works.
+    Only a page visit by a browser starts a demo. A prefetch or an embedded
+    request gets a 403, which a browser discards, so the click that follows still
+    works. A client that names itself as a crawler or script gets the landing page
+    with a note saying so and a button that POSTs here, which skips that one
+    check: a person whose browser is mistaken for one can still start.
     """
 
     def _noindex(response):
@@ -1655,9 +1659,11 @@ def sandbox_enter(request):
     if request.user.is_authenticated:
         return _noindex(redirect("meso:roster"))
     if not meso_sandbox.is_page_visit(request):
-        return _noindex(HttpResponseForbidden())
-    if meso_sandbox.is_automated(request):
-        return _noindex(redirect("meso:roster"))
+        response = _noindex(HttpResponseForbidden())
+        response["Cache-Control"] = "no-store"
+        return response
+    if request.method == "GET" and meso_sandbox.is_automated(request):
+        return _noindex(redirect(f"{reverse('meso:roster')}?demo=automated"))
     busy = "The demo is busy right now — please try again in a little while."
     # Cheap unlocked pre-check; the authoritative cap is re-checked under the
     # creation lock inside ``create_sandbox`` (#673).

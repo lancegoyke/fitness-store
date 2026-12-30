@@ -28,7 +28,7 @@ def test_athlete_logs_in_and_reaches_training_home(
 
     page.locator('input[name="login"]').fill(athlete.email)
     page.locator('input[name="password"]').fill("testpass123")
-    press(page.get_by_role("button", name="Sign In"))
+    press(page.get_by_role("button", name="Sign In", exact=True))
 
     # allauth honors the ?next= from the bounce, so this lands back on
     # /meso/me/ rather than LOGIN_REDIRECT_URL (/users/profile/). The

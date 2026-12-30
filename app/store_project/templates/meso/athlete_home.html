@@ -182,7 +182,7 @@
 
     {# Prompt cards (#641): at most ONE shows, below the program. Each is rendered hidden/eligible (the server-rendered tip starts suppressed) and meso_onboarding.js reveals only the highest-priority eligible, undismissed one — so if it never runs, the tip stays hidden and at most the push card shows (#669) (data-prompt-priority, lowest number wins). #}
     <style>[data-prompt-priority][hidden],[data-prompt-priority][data-prompt-suppressed]{display:none !important;}</style>
-    {% if push_enabled %}
+    {% if push_enabled and not is_sandbox %}
       {# Revealed by meso_push.js only when notifications are usable + undecided. #}
       <div id="meso-push-prompt" data-prompt-priority="1" data-prompt-dismiss-key="meso-prompt-dismissed-push" hidden
            style="display:flex;align-items:center;gap:6px;margin-bottom:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);">
