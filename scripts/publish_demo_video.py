@@ -28,8 +28,8 @@ environment to the keys below.
 Uploaded objects (private, like everything else in the bucket: the landing page
 links to them with signed URLs, #819):
 
-    s3://masterfit/meso/demo/meso-walkthrough.mp4
-    s3://masterfit/meso/demo/meso-walkthrough-poster.webp
+    meso/demo/meso-walkthrough.mp4
+    meso/demo/meso-walkthrough-poster.webp
 
 Run via ``just publish-demo-video`` (``uv run python
 scripts/publish_demo_video.py``). Needs ``AWS_ACCESS_KEY_ID`` /

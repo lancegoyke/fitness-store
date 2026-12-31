@@ -240,9 +240,10 @@ S3 bucket. Everything in it is private. Pages link to files with signed URLs tha
 work for an hour, so nothing needs to be public.
 
 - **Settings** (`config/settings/base.py`): uploads carry no ACL, links are
-  signed, and an upload never overwrites a stored file. Replacing a product's file
-  leaves the old one in the bucket, so a wrong upload can be undone by pointing the
-  product back at it.
+  signed, and an upload whose name is taken gets a new name. Replacing a product's
+  file leaves the old one in the bucket, so a wrong upload can be undone by
+  pointing the product back at it. The exception is `just publish-demo-video`,
+  which replaces the demo recording on purpose.
 - **Daily check:** `check_private_files` asks S3 for every stored file without
   credentials and fails unless each one is refused. django-q runs it daily and logs
   a failure as an error, which Sentry reports. Run it by hand with
@@ -328,3 +329,7 @@ The deploy is a rebuild from `main`; to roll back, revert the commit (or
 `git -C /srv/fitness-store checkout <good-sha>`) and `deploy deploy -a fitness-store`
 again. Data is safe in the `postgres_data` volume; restore a dump with
 `deploy backup restore` if needed.
+
+A rollback does not reverse migrations, so a scheduled task the reverted code no
+longer has stays in the database and fails on each run. Delete its row under
+**Scheduled tasks** in `/backside/`.

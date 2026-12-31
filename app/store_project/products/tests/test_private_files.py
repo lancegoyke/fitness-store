@@ -4,6 +4,7 @@ import datetime
 from io import StringIO
 
 import pytest
+from botocore import UNSIGNED
 from botocore.exceptions import ClientError
 from botocore.exceptions import EndpointConnectionError
 from django.core.files.storage import FileSystemStorage
@@ -11,6 +12,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.utils import timezone
 from django_q.models import Schedule
+from storages.backends.s3 import S3Storage
 
 from store_project.products import private_files
 from store_project.products import tasks
@@ -64,6 +66,23 @@ def _run():
     out = StringIO()
     call_command("check_private_files", stdout=out)
     return out.getvalue()
+
+
+def test_asks_the_same_server_the_files_are_on_without_credentials(monkeypatch):
+    storage = S3Storage(
+        access_key="a-key",
+        secret_key="a-secret",
+        bucket_name="a-bucket",
+        region_name="us-west-1",
+        endpoint_url="https://media.test",
+    )
+    monkeypatch.setattr(private_files, "default_storage", storage)
+
+    client = private_files.stranger()
+
+    assert client.meta.endpoint_url == "https://media.test"
+    assert client.meta.region_name == "us-west-1"
+    assert client.meta.config.signature_version is UNSIGNED
 
 
 def test_passes_when_every_file_is_refused(bucket):

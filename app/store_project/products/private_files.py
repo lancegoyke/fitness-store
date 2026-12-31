@@ -39,6 +39,7 @@ def stranger():
     return boto3.client(
         "s3",
         region_name=default_storage.region_name,
+        endpoint_url=default_storage.endpoint_url,
         config=Config(
             signature_version=UNSIGNED,
             connect_timeout=5,
