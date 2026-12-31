@@ -263,10 +263,11 @@ def main():
     upload(s3, poster_bytes, POSTER_KEY, "image/webp", is_path=False)
 
     log(
-        "\ndone. To show it on the landing page, set:\n"
-        f"  MESO_DEMO_VIDEO_URL={VIDEO_KEY} ({video_size / 1024:.0f} KB)\n"
-        f"  MESO_DEMO_VIDEO_POSTER_URL={POSTER_KEY} "
-        f"({len(poster_bytes) / 1024:.1f} KB)"
+        f"\ndone: video {video_size / 1024:.0f} KB, "
+        f"poster {len(poster_bytes) / 1024:.1f} KB. "
+        "To show it on the landing page, set:\n"
+        f"MESO_DEMO_VIDEO_URL={VIDEO_KEY}\n"
+        f"MESO_DEMO_VIDEO_POSTER_URL={POSTER_KEY}"
     )
 
 

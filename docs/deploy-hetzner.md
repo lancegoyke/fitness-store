@@ -247,7 +247,9 @@ work for an hour, so nothing needs to be public.
 - **Daily check:** `check_private_files` asks S3 for every stored file without
   credentials and fails unless each one is refused. django-q runs it daily and logs
   a failure as an error, which Sentry reports. Run it by hand with
-  `deploy shell -a fitness-store web "python manage.py check_private_files"`.
+  `deploy shell -a fitness-store web "python manage.py check_private_files"`. It
+  asks for the current version of each file, which is the only one while the bucket
+  has versioning off.
 - **Block Public Access:** all four settings belong on. The app's AWS user can't
   read or change bucket settings, so use an admin login (AWS CloudShell works):
   ```bash
@@ -331,5 +333,10 @@ again. Data is safe in the `postgres_data` volume; restore a dump with
 `deploy backup restore` if needed.
 
 A rollback does not reverse migrations, so a scheduled task the reverted code no
-longer has stays in the database and fails on each run. Delete its row under
-**Scheduled tasks** in `/backside/`.
+longer has would stay in the database and fail on each run. Before rolling back
+past the migration that registered it, reverse that migration, which removes the
+task and lets the next deploy add it back. For the daily file check (#819):
+
+```bash
+deploy shell -a fitness-store web "python manage.py migrate products 0005_auto_20210213_1911"
+```
