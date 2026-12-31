@@ -30,14 +30,16 @@ class UserProfileView(LoginRequiredMixin, DetailView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
+        # Private only takes a product out of the store. Whoever bought it before
+        # that still owns it, so only unfinished drafts are left out here.
         context["programs"] = [
             program
-            for program in Program.objects.filter(status=Program.PUBLIC)
+            for program in Program.objects.exclude(status=Program.DRAFT)
             if self.request.user.has_perm(f"products.can_view_{program.slug}")
         ]
         context["books"] = [
             book
-            for book in Book.objects.filter(status=Book.PUBLIC)
+            for book in Book.objects.exclude(status=Book.DRAFT)
             if self.request.user.has_perm(f"products.can_view_{book.slug}")
         ]
         return context
