@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Publish the Meso walkthrough demo video (issue #388) for public hosting.
+"""Publish the Meso walkthrough demo video (issue #388) for the landing page.
 
 `just record-demo` (``scripts/record_demo.py``) writes a fresh
 ``docs/demo/out/meso-walkthrough.mp4`` — a git-ignored local artifact. This
 script is the other half: it uploads that file to the ``masterfit`` S3 bucket
-(where all other site media already lives) at a fixed, public key, plus a
+(where all other site media already lives) at a fixed key, plus a
 poster frame for the landing page's ``<video poster=...>``, so the Meso
 landing page (issue #415 follow-up) has something stable to embed.
 
@@ -13,7 +13,7 @@ The whole refresh loop, end to end, is two commands:
     just record-demo && just publish-demo-video
 
 Both objects are uploaded to the *same* key every time (no versioning by
-timestamp/hash) — the landing page's URL never changes, so re-running this
+timestamp/hash) — the landing page's setting never changes, so re-running this
 after a UI change is the entire "update the video" story; nothing in
 settings or the template needs touching.
 
@@ -25,9 +25,8 @@ better recording back on the page, publish it with this script and *then* set
 ``MESO_DEMO_VIDEO_URL`` (and optionally ``MESO_DEMO_VIDEO_POSTER_URL``) in the
 environment to the keys below.
 
-Uploaded objects (``ACL: public-read``, matching every other object this app
-puts in the bucket — see ``AWS_S3_OBJECT_PARAMETERS`` in
-``config/settings/production.py``):
+Uploaded objects (private, like everything else in the bucket: the landing page
+links to them with signed URLs, #819):
 
     s3://masterfit/meso/demo/meso-walkthrough.mp4
     s3://masterfit/meso/demo/meso-walkthrough-poster.webp
@@ -215,7 +214,6 @@ def s3_client():
 
 def upload(s3, path_or_bytes, key, content_type, *, is_path):
     extra_args = {
-        "ACL": "public-read",
         "ContentType": content_type,
         # These keys are fixed and overwritten on every publish — "no-cache"
         # makes browsers revalidate (ETag 304 when unchanged) instead of
@@ -249,10 +247,6 @@ def upload(s3, path_or_bytes, key, content_type, *, is_path):
         )
 
 
-def public_url(key):
-    return f"https://{BUCKET}.s3.amazonaws.com/{key}"
-
-
 def main():
     video_size = check_video()
     log(f"video: {VIDEO_PATH.relative_to(REPO_ROOT)} ({video_size / 1024:.0f} KB)")
@@ -269,9 +263,10 @@ def main():
     upload(s3, poster_bytes, POSTER_KEY, "image/webp", is_path=False)
 
     log(
-        "\ndone:\n"
-        f"  {public_url(VIDEO_KEY)} ({video_size / 1024:.0f} KB)\n"
-        f"  {public_url(POSTER_KEY)} ({len(poster_bytes) / 1024:.1f} KB)"
+        "\ndone. To show it on the landing page, set:\n"
+        f"  MESO_DEMO_VIDEO_URL={VIDEO_KEY} ({video_size / 1024:.0f} KB)\n"
+        f"  MESO_DEMO_VIDEO_POSTER_URL={POSTER_KEY} "
+        f"({len(poster_bytes) / 1024:.1f} KB)"
     )
 
 

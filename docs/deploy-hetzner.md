@@ -233,6 +233,28 @@ The web container's healthcheck performs an internal HTTPS-style GET, so a
   Quick un-monitored dump: `just prod-backup` (`deploy backup run -a fitness-store`).
   Restore: `deploy backup restore -a fitness-store <dump>`.
 
+### Media storage (#819)
+
+Product files, cover images and the Meso demo recording live in the `masterfit`
+S3 bucket. Everything in it is private. Pages link to files with signed URLs that
+work for an hour, so nothing needs to be public.
+
+- **Settings** (`config/settings/base.py`): uploads carry no ACL, links are
+  signed, and an upload never overwrites a stored file. Replacing a product's file
+  leaves the old one in the bucket, so a wrong upload can be undone by pointing the
+  product back at it.
+- **Daily check:** `check_private_files` asks S3 for every stored file without
+  credentials and fails unless each one is refused. django-q runs it daily and logs
+  a failure as an error, which Sentry reports. Run it by hand with
+  `deploy shell -a fitness-store web "python manage.py check_private_files"`.
+- **Block Public Access:** all four settings belong on. The app's AWS user can't
+  read or change bucket settings, so use an admin login (AWS CloudShell works):
+  ```bash
+  aws s3api put-public-access-block --bucket masterfit \
+    --public-access-block-configuration \
+    BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+  ```
+
 ### SES email events (#507)
 
 - **Webhook:** `https://mastering.fitness/ses/events/` (plus the legacy

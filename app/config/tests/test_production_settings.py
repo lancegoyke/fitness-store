@@ -93,3 +93,36 @@ def test_settings_import_without_facebook_env_vars():
     )
     result = _run(code, env)
     assert result.returncode == 0, result.stderr[-2000:]
+
+
+def test_production_uploads_stay_private_and_never_replace_a_file():
+    """No public ACL on an upload, and every file link is signed (#819)."""
+    code = (
+        "import django; django.setup(); "
+        "from unittest import mock; "
+        "from django.core.files.storage import default_storage as storage; "
+        "params = storage._get_write_parameters('products/programs/a.pdf'); "
+        "assert 'ACL' not in params, params; "
+        "assert params['CacheControl'] == 'max-age=86400', params; "
+        "assert 'Signature=' in storage.url('products/programs/a.pdf'); "
+        "assert storage.querystring_expire == 3600, storage.querystring_expire; "
+        "cls = type(storage._wrapped); "
+        "taken = mock.patch.object(cls, 'exists', "
+        "lambda self, name: name == 'products/programs/a.pdf'); "
+        "taken.start(); "
+        "name = storage.get_available_name('products/programs/a.pdf'); "
+        "assert name != 'products/programs/a.pdf', name"
+    )
+    result = _run(code, _production_env())
+    assert result.returncode == 0, result.stderr[-2000:]
+
+
+def test_production_checks_its_files_in_a_fresh_process():
+    """The daily check must not take unopened storage for "not S3" and pass."""
+    code = (
+        "import django; django.setup(); "
+        "from store_project.products import private_files; "
+        "assert private_files.is_s3(), 'the check would skip every file'"
+    )
+    result = _run(code, _production_env())
+    assert result.returncode == 0, result.stderr[-2000:]

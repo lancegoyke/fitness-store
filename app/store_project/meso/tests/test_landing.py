@@ -23,6 +23,7 @@ These tests cover:
 """
 
 import re
+from unittest import mock
 
 import pytest
 from django.conf import settings
@@ -213,6 +214,19 @@ class TestLandingDemoVideo:
         resp = client.get(reverse("meso:roster"))
         body = resp.content.decode()
         assert f'poster="{settings.MESO_DEMO_VIDEO_POSTER_URL}"' in body
+
+    @override_settings(
+        MESO_DEMO_VIDEO_URL="meso/demo/walkthrough.mp4",
+        MESO_DEMO_VIDEO_POSTER_URL="meso/demo/poster.webp",
+    )
+    def test_a_stored_recording_plays_through_its_storage_link(self, client):
+        """The bucket is private, so a stored file needs the link storage signs."""
+        signed = "https://bucket.test/{}?Signature=abc"
+        with mock.patch("store_project.meso.views.default_storage") as storage:
+            storage.url.side_effect = signed.format
+            body = client.get(reverse("meso:roster")).content.decode()
+        assert f'<source src="{signed.format("meso/demo/walkthrough.mp4")}"' in body
+        assert f'poster="{signed.format("meso/demo/poster.webp")}"' in body
 
     @override_settings(
         MESO_DEMO_VIDEO_URL="https://example.test/meso/demo.mp4",

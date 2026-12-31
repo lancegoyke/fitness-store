@@ -44,6 +44,7 @@ ALLOWED_TASKS: frozenset[str] = frozenset(
         "store_project.meso.tasks.prune_oauth",
         "store_project.meso.tasks.remind_expiring_invites",
         "store_project.meso.tasks.settle_logs",
+        "store_project.products.tasks.check_private_files",
     }
 )
 # The app uses no result hooks.

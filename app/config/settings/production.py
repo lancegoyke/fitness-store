@@ -26,8 +26,8 @@ AWS_SES_CONFIGURATION_SET = os.environ.get("AWS_SES_CONFIGURATION_SET", "Trackin
 # Staticfiles
 
 AWS_IS_GZIPPED = True
+# No "ACL" here: it would override AWS_DEFAULT_ACL in base.py (#819).
 AWS_S3_OBJECT_PARAMETERS = {
-    "ACL": "public-read",
     "CacheControl": "max-age=86400",
 }
 

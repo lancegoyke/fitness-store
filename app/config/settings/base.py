@@ -243,6 +243,15 @@ STORAGES = {
 AWS_STORAGE_BUCKET_NAME = "masterfit"
 AWS_ACCESS_KEY_ID = get_env_var("AWS_ACCESS_KEY_ID")
 AWS_SECRET_ACCESS_KEY = get_env_var("AWS_SECRET_ACCESS_KEY")
+# Everything in the bucket is private (#819). Uploads carry no ACL, which S3
+# stores as owner-only, and `.url` returns a signed link that works for an hour.
+# `check_private_files` runs daily and fails if a file opens without one.
+AWS_DEFAULT_ACL = None
+AWS_QUERYSTRING_AUTH = True
+AWS_QUERYSTRING_EXPIRE = 3600
+# An upload whose name is taken gets a new name, so replacing a product's file
+# always leaves the old one in the bucket to go back to.
+AWS_S3_FILE_OVERWRITE = False
 
 
 # Image types the markdown editor accepts.
@@ -448,10 +457,10 @@ ANALYTICS_BEACON_PER_USER_PER_HOUR = int(
 # publish-demo-video` / scripts/publish_demo_video.py) still works. To
 # re-enable a future, better recording: `just record-demo && just
 # publish-demo-video` (uploads the video + a poster frame to the
-# `masterfit` S3 bucket at the fixed public keys
-# meso/demo/meso-walkthrough.mp4 and meso/demo/meso-walkthrough-poster.webp),
-# then set MESO_DEMO_VIDEO_URL (and optionally MESO_DEMO_VIDEO_POSTER_URL) in
-# the environment.
+# `masterfit` S3 bucket), then set MESO_DEMO_VIDEO_URL (and optionally
+# MESO_DEMO_VIDEO_POSTER_URL) in the environment. Each is a storage key such as
+# meso/demo/meso-walkthrough.mp4, which the page turns into a signed link
+# because the bucket is private (#819), or a full URL for a file hosted elsewhere.
 MESO_DEMO_VIDEO_URL = os.environ.get("MESO_DEMO_VIDEO_URL", "")
 MESO_DEMO_VIDEO_POSTER_URL = os.environ.get("MESO_DEMO_VIDEO_POSTER_URL", "")
 
