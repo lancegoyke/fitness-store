@@ -6,6 +6,7 @@ from store_project.meso.models import CoachAthlete
 from store_project.meso.models import CoachProfile
 from store_project.products.factories import BookFactory
 from store_project.products.factories import ProgramFactory
+from store_project.products.models import Product
 from store_project.users.factories import UserFactory
 
 pytestmark = pytest.mark.django_db
@@ -57,7 +58,7 @@ def test_explicit_next_beats_role_redirect(client, role):
     assert response.url == reverse("products:store")
 
 
-def test_profile_lists_only_public_products_user_can_view(client):
+def test_profile_lists_only_products_user_can_view(client):
     user = UserFactory()
     owned_program = ProgramFactory(name="Owned program", slug="owned-program")
     ProgramFactory(name="Other program", slug="other-program")
@@ -78,6 +79,37 @@ def test_profile_lists_only_public_products_user_can_view(client):
     assert "Owned book" in body
     assert "Other program" not in body
     assert "Other book" not in body
+
+
+@pytest.mark.parametrize(
+    "status,listed",
+    [(Product.PUBLIC, True), (Product.PRIVATE, True), (Product.DRAFT, False)],
+)
+def test_profile_keeps_owned_products_that_left_the_store(client, status, listed):
+    user = UserFactory()
+    program = ProgramFactory(name="Owned program", slug="owned-program", status=status)
+    book = BookFactory(name="Owned book", slug="owned-book", status=status)
+    user.user_permissions.add(
+        Permission.objects.get(codename="can_view_owned-program"),
+        Permission.objects.get(codename="can_view_owned-book"),
+    )
+    client.force_login(user)
+
+    context = client.get(reverse("users:profile")).context
+
+    assert (program in context["programs"]) is listed
+    assert (book in context["books"]) is listed
+
+
+def test_profile_hides_private_products_user_does_not_own(client):
+    ProgramFactory(slug="other-program", status=Product.PRIVATE)
+    BookFactory(slug="other-book", status=Product.PRIVATE)
+    client.force_login(UserFactory())
+
+    context = client.get(reverse("users:profile")).context
+
+    assert context["programs"] == []
+    assert context["books"] == []
 
 
 def test_profile_empty_states_link_to_store(client):
