@@ -233,6 +233,31 @@ The web container's healthcheck performs an internal HTTPS-style GET, so a
   Quick un-monitored dump: `just prod-backup` (`deploy backup run -a fitness-store`).
   Restore: `deploy backup restore -a fitness-store <dump>`.
 
+### Media storage (#819)
+
+Product files, cover images and the Meso demo recording live in the `masterfit`
+S3 bucket. Everything in it is private. Pages link to files with signed URLs that
+work for an hour, so nothing needs to be public.
+
+- **Settings** (`config/settings/base.py`): uploads carry no ACL, links are
+  signed, and an upload whose name is taken gets a new name. Replacing a product's
+  file leaves the old one in the bucket, so a wrong upload can be undone by
+  pointing the product back at it. The exception is `just publish-demo-video`,
+  which replaces the demo recording on purpose.
+- **Daily check:** `check_private_files` asks S3 for every stored file without
+  credentials and fails unless each one is refused. django-q runs it daily and logs
+  a failure as an error, which Sentry reports. Run it by hand with
+  `deploy shell -a fitness-store web "python manage.py check_private_files"`. It
+  asks for the current version of each file, which is the only one while the bucket
+  has versioning off.
+- **Block Public Access:** all four settings belong on. The app's AWS user can't
+  read or change bucket settings, so use an admin login (AWS CloudShell works):
+  ```bash
+  aws s3api put-public-access-block --bucket masterfit \
+    --public-access-block-configuration \
+    BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+  ```
+
 ### SES email events (#507)
 
 - **Webhook:** `https://mastering.fitness/ses/events/` (plus the legacy
@@ -306,3 +331,12 @@ The deploy is a rebuild from `main`; to roll back, revert the commit (or
 `git -C /srv/fitness-store checkout <good-sha>`) and `deploy deploy -a fitness-store`
 again. Data is safe in the `postgres_data` volume; restore a dump with
 `deploy backup restore` if needed.
+
+A rollback does not reverse migrations, so a scheduled task the reverted code no
+longer has would stay in the database and fail on each run. Before rolling back
+past the migration that registered it, reverse that migration, which removes the
+task and lets the next deploy add it back. For the daily file check (#819):
+
+```bash
+deploy shell -a fitness-store web "python manage.py migrate products 0005_auto_20210213_1911"
+```

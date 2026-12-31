@@ -117,7 +117,8 @@ visitor — demo/trial lead, athlete login is a compact strip, not a card.
       flow: roster -> athlete -> designer -> agent proposal -> review ->
       deliver) then `just publish-demo-video`
       (scripts/publish_demo_video.py) to host it on S3 at a fixed key, then
-      set MESO_DEMO_VIDEO_URL — nothing here or in the view needs to change.
+      set MESO_DEMO_VIDEO_URL to that key — nothing here or in the view
+      needs to change.
 
       `preload="none"` + this `{% if %}` guard are the page-weight guarantee:
       an anonymous visit that never presses play costs nothing beyond the

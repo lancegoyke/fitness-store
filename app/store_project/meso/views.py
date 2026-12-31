@@ -16,6 +16,7 @@ from django.contrib.auth.mixins import UserPassesTestMixin
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied
 from django.core.exceptions import ValidationError
+from django.core.files.storage import default_storage
 from django.core.signing import BadSignature
 from django.core.signing import TimestampSigner
 from django.core.validators import validate_email
@@ -476,6 +477,13 @@ class MesoDesignerView(LoginRequiredMixin, TemplateView):
         return fallback
 
 
+def _demo_media_url(value):
+    """A link for a demo video setting: a full URL as is, a storage key signed."""
+    if not value or value.startswith(("https://", "http://", "/")):
+        return value
+    return default_storage.url(value)
+
+
 class RosterView(TemplateView):
     """The front door (``/meso/``) — splits on auth (first-time-UX Phase 3).
 
@@ -522,8 +530,10 @@ class RosterView(TemplateView):
                     # && just publish-demo-video`, then set
                     # MESO_DEMO_VIDEO_URL (template checks
                     # `{% if demo_video_url %}`).
-                    "demo_video_url": settings.MESO_DEMO_VIDEO_URL,
-                    "demo_video_poster_url": settings.MESO_DEMO_VIDEO_POSTER_URL,
+                    "demo_video_url": _demo_media_url(settings.MESO_DEMO_VIDEO_URL),
+                    "demo_video_poster_url": _demo_media_url(
+                        settings.MESO_DEMO_VIDEO_POSTER_URL
+                    ),
                 },
             )
             if demo_refused:  # the same page, reached by a crawler
